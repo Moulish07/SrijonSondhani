@@ -1,0 +1,45 @@
+:root {
+  color-scheme: dark;
+
+  /* Core Dark Black & Violet Literary Palette */
+  --color-bg: #100e14;
+  --color-bg-secondary: #17131f;
+  --color-surface: #1d1827;
+  --color-surface-elevated: #252033;
+
+  --color-primary: #9274c7;
+  --color-primary-hover: #72549f;
+  --color-primary-deep: #72549f;
+  --color-lavender: #c2aedf;
+  --color-lavender-subtle: rgba(146, 116, 199, 0.12);
+  --color-lavender-tint: rgba(194, 174, 223, 0.14);
+
+  --color-text: #f2eef7;
+  --color-text-muted: #a59bad;
+
+  /* Borders & Hairlines */
+  --color-border: #342b43;
+  --color-border-strong: #473b5b;
+
+  /* Understated Literary Semantic States */
+  --color-danger: #e8a8b0;
+  --color-danger-bg: #26161c;
+  --color-danger-border: #5a2c37;
+  --color-success: #9bd3b8;
+  --color-success-bg: #14231d;
+  --color-success-border: #2a5241;
+  --color-info: #c2aedf;
+  --color-info-bg: #201a2e;
+  --color-info-border: #3e3156;
+
+  /* Typography */
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-bengali-serif: 'Noto Serif Bengali', 'Noto Sans Bengali', Georgia, serif;
+
+  /* Restrained Radii & Subtle Dark Surface Differentiation */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-elevated: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --focus-ring: 0 0 0 3px rgba(146, 116, 199, 0.28);
+}
