@@ -17,12 +17,15 @@ export function Avatar({ src, name, size = 44 }) {
     setFailed(false);
   }, [src]);
 
+  const radius = size >= 64 ? 'var(--radius-photo)' : '12px';
+
   return (
     <div
       className="avatar"
       style={{
         width: `${size}px`,
         height: `${size}px`,
+        borderRadius: radius,
         fontSize: `${Math.max(12, Math.round(size * 0.34))}px`,
       }}
     >

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { portalService } from '../services/portalService.js';
 
 export function LoginPage() {
   const { user, isAdmin, loading, signIn } = useAuth();
@@ -55,6 +56,13 @@ export function LoginPage() {
       </div>
 
       <form className="surface-card form-stack" onSubmit={handleSubmit}>
+        {portalService.configurationError && (
+          <div className="alert alert-error" role="alert">
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{portalService.configurationError}</span>
+          </div>
+        )}
+
         {error && (
           <div className="alert alert-error" role="alert">
             <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />

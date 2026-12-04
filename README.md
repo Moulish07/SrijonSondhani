@@ -108,7 +108,7 @@ Copy `.env.example` to `.env` for local usage (`.env` is gitignored — **never*
    - **Build Command**: `npm run build`
    - **Output Directory**: `dist`
    - [vercel.json](./vercel.json) is already included to rewrite client-side routes to `index.html`.
-5. In **Vercel Project Settings → Environment Variables**, add **only** the public `VITE_*` variables:
+5. In **Vercel Project Settings → Environment Variables**, add **only** the public `VITE_*` variables **before** deploying (Vite injects `VITE_*` variables at build time; if you add or update them later, trigger a **Redeploy** without build cache so the bundle uses Supabase instead of failing with HTTP 405):
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_PUBLISHABLE_KEY` (or `VITE_SUPABASE_ANON_KEY`)
    - `VITE_SUPABASE_USE_EDGE_REGISTER`

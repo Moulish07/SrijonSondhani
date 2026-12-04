@@ -11,9 +11,9 @@ export function UnauthorizedPage() {
         <div
           style={{
             display: 'inline-flex',
-            padding: 12,
-            borderRadius: '6px',
-            backgroundColor: 'var(--color-surface-elevated)',
+            padding: 13,
+            borderRadius: 'var(--radius-photo)',
+            backgroundColor: 'rgba(44, 34, 60, 0.72)',
             border: '1px solid var(--color-border-strong)',
             color: 'var(--color-lavender)',
             marginBottom: 16,

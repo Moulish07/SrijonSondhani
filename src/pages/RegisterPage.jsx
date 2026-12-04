@@ -228,6 +228,13 @@ export function RegisterPage() {
       </div>
 
       <form className="surface-card form-stack" onSubmit={handleSubmit} noValidate>
+        {portalService.configurationError && (
+          <div className="alert alert-error" role="alert">
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{portalService.configurationError}</span>
+          </div>
+        )}
+
         {submitError && (
           <div className="alert alert-error" role="alert">
             <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />

@@ -1,45 +1,58 @@
 :root {
   color-scheme: dark;
 
-  /* Core Dark Black & Violet Literary Palette */
-  --color-bg: #100e14;
-  --color-bg-secondary: #17131f;
-  --color-surface: #1d1827;
-  --color-surface-elevated: #252033;
+  /* Dark Glassmorphism Black & Violet Palette */
+  --color-bg: #0b0910;
+  --color-bg-secondary: #13101b;
+  --color-glass: rgba(35, 27, 48, 0.55);
+  --color-glass-elevated: rgba(44, 34, 60, 0.72);
+  --color-glass-header: rgba(19, 16, 27, 0.72);
+  --color-glass-input: rgba(19, 16, 27, 0.66);
+  --color-glass-fallback: #1d1729;
+  --color-glass-elevated-fallback: #261f35;
 
   --color-primary: #9274c7;
   --color-primary-hover: #72549f;
-  --color-primary-deep: #72549f;
-  --color-lavender: #c2aedf;
-  --color-lavender-subtle: rgba(146, 116, 199, 0.12);
-  --color-lavender-tint: rgba(194, 174, 223, 0.14);
+  --color-primary-soft: #a589d6;
+  --color-lavender: #c8b5ea;
+  --color-lavender-subtle: rgba(146, 116, 199, 0.14);
 
-  --color-text: #f2eef7;
-  --color-text-muted: #a59bad;
+  --color-text: #f5f1fa;
+  --color-text-muted: #b4aabe;
 
-  /* Borders & Hairlines */
-  --color-border: #342b43;
-  --color-border-strong: #473b5b;
+  /* Translucent Borders & Inner Highlights */
+  --color-border: rgba(180, 150, 220, 0.18);
+  --color-border-strong: rgba(180, 150, 220, 0.3);
+  --glass-blur: blur(16px);
+  --glass-blur-modal: blur(20px);
+  --glass-highlight: inset 0 1px 0 rgba(245, 241, 250, 0.08);
 
   /* Understated Literary Semantic States */
-  --color-danger: #e8a8b0;
-  --color-danger-bg: #26161c;
-  --color-danger-border: #5a2c37;
-  --color-success: #9bd3b8;
-  --color-success-bg: #14231d;
-  --color-success-border: #2a5241;
-  --color-info: #c2aedf;
-  --color-info-bg: #201a2e;
-  --color-info-border: #3e3156;
+  --color-danger: #f0b2ba;
+  --color-danger-bg: rgba(54, 24, 34, 0.62);
+  --color-danger-border: rgba(212, 112, 130, 0.34);
+  --color-success: #a2dec1;
+  --color-success-bg: rgba(20, 44, 34, 0.62);
+  --color-success-border: rgba(108, 189, 150, 0.32);
+  --color-info: #d4c4f1;
+  --color-info-bg: rgba(42, 32, 62, 0.62);
+  --color-info-border: rgba(180, 150, 220, 0.28);
 
   /* Typography */
   --font-sans: 'Plus Jakarta Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-bengali-serif: 'Noto Serif Bengali', 'Noto Sans Bengali', Georgia, serif;
 
-  /* Restrained Radii & Subtle Dark Surface Differentiation */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-elevated: 0 14px 36px rgba(0, 0, 0, 0.55);
-  --focus-ring: 0 0 0 3px rgba(146, 116, 199, 0.28);
+  /* Consistent Rounded Corner Scale */
+  --radius-container: 22px;
+  --radius-card: 18px;
+  --radius-input: 12px;
+  --radius-button: 12px;
+  --radius-modal: 22px;
+  --radius-photo: 16px;
+  --radius-pill: 999px;
+
+  /* Soft Natural Shadows & Focus Ring */
+  --shadow-glass: 0 12px 32px rgba(4, 2, 9, 0.4);
+  --shadow-elevated: 0 22px 52px rgba(4, 2, 9, 0.62);
+  --focus-ring: 0 0 0 3px rgba(146, 116, 199, 0.32);
 }
