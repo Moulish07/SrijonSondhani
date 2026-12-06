@@ -1,3 +1,4 @@
+import { isValidUuid } from '../../shared/validation.js';
 import {
   supabase,
   supabasePublicKey,
@@ -7,6 +8,66 @@ import {
 
 const BUCKET = 'member-photos';
 const SIGNED_URL_TTL_SECONDS = 300;
+
+function createSafeError(message, status = 400) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+function mapSupabaseDbError(error, fallbackMessage) {
+  const code = error?.code;
+  const raw = String(error?.message || '');
+  if (code === '42501' || /privileges|permission|rls|row-level/i.test(raw)) {
+    return createSafeError('You do not have permission for this action.', 403);
+  }
+  if (code === '23505' || /already registered|duplicate/i.test(raw)) {
+    return createSafeError(
+      'This account already has a registered member profile.',
+      409
+    );
+  }
+  if (code === 'P0001' || /last administrator/i.test(raw)) {
+    return createSafeError(
+      'Cannot remove the last administrator account.',
+      409
+    );
+  }
+  if (code === 'P0002' || /not found/i.test(raw)) {
+    return createSafeError('Requested record was not found.', 404);
+  }
+  if (code === '22023' || /Invalid|must be/i.test(raw)) {
+    return createSafeError(
+      /Instagram|Facebook|Full name|date of birth|photo/i.test(raw)
+        ? raw
+        : fallbackMessage,
+      400
+    );
+  }
+  return createSafeError(fallbackMessage, 400);
+}
+
+function stripSensitiveUrlTokens() {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  let changed = false;
+  for (const key of ['code', 'token_hash', 'type', 'error', 'error_description']) {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  if (
+    url.hash &&
+    /(access_token|refresh_token|type=recovery|error=)/i.test(url.hash)
+  ) {
+    url.hash = '';
+    changed = true;
+  }
+  if (changed) {
+    window.history.replaceState({}, document.title, url.pathname + url.search);
+  }
+}
 
 export function createSupabaseAdapter() {
   async function buildSessionState() {
@@ -47,31 +108,23 @@ export function createSupabaseAdapter() {
     };
   }
 
-  async function fetchMemberDetailsByQuery(queryBuilder) {
+  async function fetchMemberDetailsByQuery(
+    queryBuilder,
+    { includeAdminCount = false } = {}
+  ) {
     const { data: member, error } = await queryBuilder.maybeSingle();
 
     if (error) {
-      const err = new Error(error.message);
-      err.status = 403;
-      throw err;
+      throw mapSupabaseDbError(error, 'Unable to access member profile.');
     }
     if (!member) return null;
 
-    const [
-      { data: roleRow },
-      { count: adminCount },
-      { data: contributions },
-      { data: socialLinks },
-    ] = await Promise.all([
+    const queries = [
       supabase
         .from('user_roles')
         .select('role')
         .eq('user_id', member.auth_user_id)
         .maybeSingle(),
-      supabase
-        .from('user_roles')
-        .select('*', { count: 'exact', head: true })
-        .eq('role', 'ADMIN'),
       supabase
         .from('member_contributions')
         .select('id, contribution')
@@ -82,7 +135,23 @@ export function createSupabaseAdapter() {
         .select('id, platform, url')
         .eq('member_id', member.id)
         .order('sort_order', { ascending: true }),
-    ]);
+    ];
+
+    if (includeAdminCount) {
+      queries.push(
+        supabase
+          .from('user_roles')
+          .select('*', { count: 'exact', head: true })
+          .eq('role', 'ADMIN')
+      );
+    }
+
+    const [
+      { data: roleRow },
+      { data: contributions },
+      { data: socialLinks },
+      adminCountResult,
+    ] = await Promise.all(queries);
 
     let photoUrl = null;
     if (member.profile_photo_url) {
@@ -100,7 +169,7 @@ export function createSupabaseAdapter() {
       dateOfBirth: member.date_of_birth,
       photoUrl,
       role: roleRow?.role || 'MEMBER',
-      totalAdmins: adminCount ?? null,
+      totalAdmins: adminCountResult?.count ?? null,
       createdAt: member.created_at,
       contributions: (contributions || []).map((c) => ({
         id: c.id,
@@ -119,6 +188,8 @@ export function createSupabaseAdapter() {
     const formData = new FormData();
     if (payload.email) formData.append('email', payload.email);
     if (payload.password) formData.append('password', payload.password);
+    if (payload.website) formData.append('website', payload.website);
+    if (payload.captchaToken) formData.append('captchaToken', payload.captchaToken);
     formData.append('fullName', payload.fullName);
     formData.append('dateOfBirth', payload.dateOfBirth);
     formData.append(
@@ -154,9 +225,20 @@ export function createSupabaseAdapter() {
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(data.error || 'Unable to save registration.');
-      err.status = res.status;
-      throw err;
+      throw createSafeError(
+        data.error || 'Unable to save registration.',
+        res.status
+      );
+    }
+
+    if (data.requiresEmailConfirmation) {
+      return {
+        memberId: data.memberId,
+        requiresEmailConfirmation: true,
+        email: payload.email,
+        user: null,
+        hasRegisteredProfile: false,
+      };
     }
 
     if (!session && payload.email && payload.password) {
@@ -178,37 +260,97 @@ export function createSupabaseAdapter() {
     mode: 'supabase',
 
     async getSession() {
-      return buildSessionState();
+      const state = await buildSessionState();
+      stripSensitiveUrlTokens();
+      return state;
     },
 
     subscribeAuthChanges(callback) {
       if (!supabase) return () => {};
       const {
         data: { subscription },
-      } = supabase.auth.onAuthStateChange(async () => {
-        const next = await buildSessionState();
-        callback(next);
+      } = supabase.auth.onAuthStateChange((event) => {
+        // Defer outside GoTrue's synchronous auth lock to prevent deadlocks
+        setTimeout(async () => {
+          const next = await buildSessionState();
+          stripSensitiveUrlTokens();
+          callback(next, event);
+        }, 0);
       });
       return () => subscription.unsubscribe();
     },
 
-    async signIn(email, password) {
+    async signIn(email, password, captchaToken) {
       const { error } = await supabase.auth.signInWithPassword({
         email: email.trim().toLowerCase(),
         password,
+        options: captchaToken ? { captchaToken } : undefined,
       });
       if (error) {
-        const err = new Error(error.message || 'Invalid email or password.');
-        err.status = 401;
-        throw err;
+        const rawMsg = String(error.message || '');
+        if (/confirm/i.test(rawMsg)) {
+          throw createSafeError(
+            'Please confirm your email address before signing in.',
+            401
+          );
+        }
+        if (error.status === 429 || /rate|too many/i.test(rawMsg)) {
+          throw createSafeError(
+            'Too many sign-in attempts. Please wait a moment and try again.',
+            429
+          );
+        }
+        if (
+          error.name === 'AuthRetryableFetchError' ||
+          error.status === 0 ||
+          /fetch|network|timeout/i.test(rawMsg)
+        ) {
+          throw createSafeError(
+            'Unable to reach authentication service. Please check your connection or project status.',
+            503
+          );
+        }
+        throw createSafeError('Invalid email or password.', 401);
       }
       return buildSessionState();
     },
 
     async signOut() {
       const { error } = await supabase.auth.signOut();
-      if (error) throw new Error(error.message);
+      if (error) {
+        throw createSafeError('Unable to sign out cleanly.', 500);
+      }
       return { ok: true };
+    },
+
+    async requestPasswordReset(email, captchaToken) {
+      const normalized = String(email || '').trim().toLowerCase();
+      if (!normalized) {
+        throw createSafeError('Please enter your email address.', 400);
+      }
+      const redirectTo =
+        typeof window !== 'undefined'
+          ? `${window.location.origin}/reset-password`
+          : undefined;
+      await supabase.auth.resetPasswordForEmail(normalized, {
+        redirectTo,
+        ...(captchaToken ? { captchaToken } : {}),
+      });
+      // Always return success message to prevent email enumeration
+      return { ok: true };
+    },
+
+    async updatePassword(newPassword) {
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+      if (error) {
+        throw createSafeError(
+          'Unable to update password. Please ensure your reset link is still valid.',
+          400
+        );
+      }
+      return buildSessionState();
     },
 
     async registerMember(payload) {
@@ -222,22 +364,43 @@ export function createSupabaseAdapter() {
 
       let activeUser = existingUser;
       if (!activeUser) {
+        const email = payload.email.trim().toLowerCase();
+        const emailRedirectTo =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/register`
+            : undefined;
+        const signUpOptions = {};
+        if (emailRedirectTo) signUpOptions.emailRedirectTo = emailRedirectTo;
+        if (payload.captchaToken) signUpOptions.captchaToken = payload.captchaToken;
         const { data: signUpData, error: signUpErr } =
           await supabase.auth.signUp({
-            email: payload.email.trim().toLowerCase(),
+            email,
             password: payload.password,
+            options:
+              Object.keys(signUpOptions).length > 0 ? signUpOptions : undefined,
           });
         if (signUpErr) {
-          const err = new Error(signUpErr.message);
-          err.status = /already|exists|registered/i.test(signUpErr.message)
-            ? 409
-            : 400;
-          throw err;
+          const isDup = /already|exists|registered/i.test(
+            signUpErr.message || ''
+          );
+          const isRate = /rate|limit|too many/i.test(signUpErr.message || '');
+          throw createSafeError(
+            isDup
+              ? 'An account with this email already exists. Please sign in instead.'
+              : isRate
+                ? 'Too many attempts. Please wait a few minutes before trying again.'
+                : 'Unable to create account with the provided credentials.',
+            isDup ? 409 : isRate ? 429 : 400
+          );
         }
         if (!signUpData.session || !signUpData.user) {
-          throw new Error(
-            'Account created. Please confirm your email (or deploy the register-member Edge Function / disable email confirmation in Supabase Auth) to complete registration.'
-          );
+          return {
+            memberId: null,
+            requiresEmailConfirmation: true,
+            email,
+            user: null,
+            hasRegisteredProfile: false,
+          };
         }
         activeUser = signUpData.user;
       }
@@ -255,9 +418,7 @@ export function createSupabaseAdapter() {
       );
 
       if (rpcErr || !memberId) {
-        const err = new Error(rpcErr?.message || 'Unable to register member.');
-        err.status = rpcErr?.code === '23505' ? 409 : 400;
-        throw err;
+        throw mapSupabaseDbError(rpcErr, 'Unable to save registration.');
       }
 
       if (payload.photoFile) {
@@ -271,9 +432,9 @@ export function createSupabaseAdapter() {
           });
 
         if (uploadErr) {
-          throw new Error(
-            uploadErr.message ||
-              'Your profile was saved, but uploading the photo failed.'
+          throw createSafeError(
+            'Your profile was saved, but uploading the photograph failed.',
+            400
           );
         }
 
@@ -286,9 +447,9 @@ export function createSupabaseAdapter() {
         );
 
         if (photoRpcErr) {
-          await supabase.storage.from(BUCKET).remove([objectPath]);
-          throw new Error(
-            photoRpcErr.message || 'Unable to link uploaded profile photograph.'
+          throw createSafeError(
+            'Your profile was saved, but linking your photograph failed.',
+            400
           );
         }
       }
@@ -313,7 +474,8 @@ export function createSupabaseAdapter() {
           .select(
             'id, auth_user_id, full_name, date_of_birth, profile_photo_url, created_at'
           )
-          .eq('auth_user_id', user.id)
+          .eq('auth_user_id', user.id),
+        { includeAdminCount: false }
       );
     },
 
@@ -327,14 +489,13 @@ export function createSupabaseAdapter() {
         ]);
 
       if (error) {
-        const err = new Error(error.message);
-        err.status = error.code === '42501' ? 403 : 400;
-        throw err;
+        throw mapSupabaseDbError(error, 'Unable to load administrator overview.');
       }
       if (contribErr) {
-        const err = new Error(contribErr.message);
-        err.status = 403;
-        throw err;
+        throw mapSupabaseDbError(
+          contribErr,
+          'Unable to load contribution summary.'
+        );
       }
 
       const rawMembers = Array.isArray(data?.members) ? data.members : [];
@@ -372,36 +533,42 @@ export function createSupabaseAdapter() {
     },
 
     async getMemberProfile(memberId) {
+      if (!isValidUuid(memberId)) {
+        throw createSafeError('Invalid member identifier.', 400);
+      }
       const profile = await fetchMemberDetailsByQuery(
         supabase
           .from('members')
           .select(
             'id, auth_user_id, full_name, date_of_birth, profile_photo_url, created_at'
           )
-          .eq('id', memberId)
+          .eq('id', memberId),
+        { includeAdminCount: true }
       );
       if (!profile) {
-        const err = new Error('Member not found.');
-        err.status = 404;
-        throw err;
+        throw createSafeError('Member not found.', 404);
       }
       return profile;
     },
 
     async setMemberRole(targetUserId, role) {
+      if (!isValidUuid(targetUserId)) {
+        throw createSafeError('Invalid user identifier.', 400);
+      }
       const { data, error } = await supabase.rpc('set_member_role', {
         p_target_user_id: targetUserId,
         p_new_role: role,
       });
       if (error) {
-        const err = new Error(error.message);
-        err.status = error.code === '42501' ? 403 : 409;
-        throw err;
+        throw mapSupabaseDbError(error, 'Unable to update member role.');
       }
       return { userId: targetUserId, role: data };
     },
 
     async updateMemberPhoto(memberId, photoFile) {
+      if (!isValidUuid(memberId)) {
+        throw createSafeError('Invalid member identifier.', 400);
+      }
       const { data: member, error: fetchErr } = await supabase
         .from('members')
         .select('id, profile_photo_url')
@@ -409,7 +576,7 @@ export function createSupabaseAdapter() {
         .single();
 
       if (fetchErr || !member) {
-        throw new Error(fetchErr?.message || 'Member record not found.');
+        throw createSafeError('Member record not found.', 404);
       }
 
       const oldPath = member.profile_photo_url || null;
@@ -439,9 +606,9 @@ export function createSupabaseAdapter() {
         if (hasBackup) {
           await supabase.storage.from(BUCKET).remove([backupPath]).catch(() => {});
         }
-        throw new Error(
-          uploadErr.message ||
-            'Failed to upload new photograph. Previous photograph preserved.'
+        throw createSafeError(
+          'Failed to upload new photograph. Previous photograph preserved.',
+          400
         );
       }
 
@@ -451,7 +618,6 @@ export function createSupabaseAdapter() {
       });
 
       if (dbErr) {
-        // Restore previous photograph cleanly on database update failure
         if (hasBackup) {
           await supabase.storage.from(BUCKET).remove([targetPath]).catch(() => {});
           await supabase.storage.from(BUCKET).copy(backupPath, targetPath).catch(() => {});
@@ -459,15 +625,12 @@ export function createSupabaseAdapter() {
         } else if (oldPath !== targetPath) {
           await supabase.storage.from(BUCKET).remove([targetPath]).catch(() => {});
         }
-        const err = new Error(
-          dbErr.message ||
-            'Failed to update photo path in database. Previous photograph preserved.'
+        throw mapSupabaseDbError(
+          dbErr,
+          'Failed to update photo path in database. Previous photograph preserved.'
         );
-        err.status = dbErr.code === '42501' ? 403 : 400;
-        throw err;
       }
 
-      // Database succeeded: remove backup or legacy previous photo
       if (hasBackup) {
         await supabase.storage.from(BUCKET).remove([backupPath]).catch(() => {});
       } else if (oldPath && oldPath !== targetPath) {
@@ -482,6 +645,9 @@ export function createSupabaseAdapter() {
     },
 
     async deleteMemberPhoto(memberId) {
+      if (!isValidUuid(memberId)) {
+        throw createSafeError('Invalid member identifier.', 400);
+      }
       const { data: member, error: fetchErr } = await supabase
         .from('members')
         .select('id, profile_photo_url')
@@ -489,7 +655,7 @@ export function createSupabaseAdapter() {
         .single();
 
       if (fetchErr || !member) {
-        throw new Error(fetchErr?.message || 'Member record not found.');
+        throw createSafeError('Member record not found.', 404);
       }
 
       const oldPath = member.profile_photo_url || null;
@@ -500,9 +666,7 @@ export function createSupabaseAdapter() {
       });
 
       if (dbErr) {
-        const err = new Error(dbErr.message || 'Unable to remove photo.');
-        err.status = dbErr.code === '42501' ? 403 : 400;
-        throw err;
+        throw mapSupabaseDbError(dbErr, 'Unable to remove photograph.');
       }
 
       if (oldPath) {

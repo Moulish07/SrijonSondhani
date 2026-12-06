@@ -57,21 +57,31 @@ export function verifyPassword(password, storedHash) {
 
   const expected = Buffer.from(hexHash, 'hex');
   const actual = crypto.scryptSync(password, salt, expected.length);
-  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  return (
+    expected.length === actual.length &&
+    crypto.timingSafeEqual(expected, actual)
+  );
 }
 
 /**
- * Create a compact HMAC-SHA256 signed session token containing only user ID and expiry.
- * Roles are always resolved freshly from the database per request.
+ * Create a compact HMAC-SHA256 signed session token containing user ID,
+ * revocable token version, and expiry. Roles are resolved freshly from DB.
  *
  * @param {string} userId
  * @param {string} secret
+ * @param {number} [tokenVersion]
  * @returns {string}
  */
-export function signSessionToken(userId, secret) {
+export function signSessionToken(userId, secret, tokenVersion = 1) {
   const nowSec = Math.floor(Date.now() / 1000);
   const payload = Buffer.from(
-    JSON.stringify({ sub: userId, iat: nowSec, exp: nowSec + SESSION_TTL_SECONDS })
+    JSON.stringify({
+      sub: userId,
+      jti: crypto.randomUUID(),
+      ver: Number(tokenVersion) || 1,
+      iat: nowSec,
+      exp: nowSec + SESSION_TTL_SECONDS,
+    })
   ).toString('base64url');
   const signature = crypto
     .createHmac('sha256', secret)
@@ -84,7 +94,7 @@ export function signSessionToken(userId, secret) {
  * Verify token integrity and expiration, returning payload or null.
  * @param {string} token
  * @param {string} secret
- * @returns {{ sub: string, iat: number, exp: number } | null}
+ * @returns {{ sub: string, ver: number, iat: number, exp: number } | null}
  */
 export function verifySessionToken(token, secret) {
   if (typeof token !== 'string' || !token.includes('.')) return null;
@@ -103,8 +113,17 @@ export function verifySessionToken(token, secret) {
   }
 
   try {
-    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (!parsed?.sub || typeof parsed.exp !== 'number') return null;
+    const parsed = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    );
+    if (
+      !parsed?.sub ||
+      !parsed?.jti ||
+      typeof parsed.exp !== 'number' ||
+      typeof parsed.ver !== 'number'
+    ) {
+      return null;
+    }
     if (Math.floor(Date.now() / 1000) >= parsed.exp) return null;
     return parsed;
   } catch {
@@ -132,29 +151,42 @@ export function clearSessionCookie(res) {
 }
 
 /**
- * Attach authenticated user (with fresh DB role) to req.user when a valid cookie exists.
+ * Attach authenticated user (with fresh DB role & token_version check) to req.user.
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {string} secret
  */
 export function createAuthMiddleware(db, secret) {
   const selectUserStmt = db.prepare(
-    `SELECT u.id, u.email, COALESCE(ur.role, 'MEMBER') AS role
+    `SELECT u.id, u.email, COALESCE(u.token_version, 1) AS token_version, COALESCE(ur.role, 'MEMBER') AS role
      FROM users u
      LEFT JOIN user_roles ur ON ur.user_id = u.id
      WHERE u.id = ?`
   );
 
+  const selectRevokedStmt = db.prepare(
+    'SELECT 1 FROM revoked_tokens WHERE jti = ?'
+  );
+
   return function attachSession(req, _res, next) {
     req.user = null;
+    req.sessionClaims = null;
     const token = req.cookies?.[SESSION_COOKIE_NAME];
     if (!token) return next();
 
     const claims = verifySessionToken(token, secret);
     if (!claims) return next();
 
+    if (selectRevokedStmt.get(claims.jti)) return next();
+
     const user = selectUserStmt.get(claims.sub);
-    if (user) {
-      req.user = { id: user.id, email: user.email, role: user.role };
+    if (user && Number(user.token_version) === claims.ver) {
+      req.user = {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        tokenVersion: Number(user.token_version),
+      };
+      req.sessionClaims = claims;
     }
     return next();
   };
@@ -172,7 +204,9 @@ export function requireAdmin(req, res, next) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
   if (req.user.role !== 'ADMIN') {
-    return res.status(403).json({ error: 'Administrator privileges required.' });
+    return res
+      .status(403)
+      .json({ error: 'Administrator privileges required.' });
   }
   return next();
 }

@@ -40,10 +40,26 @@ export const localApiAdapter = {
     return parseApiResponse(res);
   },
 
+  async requestPasswordReset() {
+    // Local SQLite fallback has no mail transport; return generic safe message
+    return { ok: true, localMode: true };
+  },
+
+  async updatePassword(newPassword) {
+    const res = await fetch('/api/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ newPassword }),
+    });
+    return parseApiResponse(res);
+  },
+
   async registerMember(payload) {
     const formData = new FormData();
     if (payload.email) formData.append('email', payload.email);
     if (payload.password) formData.append('password', payload.password);
+    if (payload.website) formData.append('website', payload.website);
     formData.append('fullName', payload.fullName);
     formData.append('dateOfBirth', payload.dateOfBirth);
     formData.append(

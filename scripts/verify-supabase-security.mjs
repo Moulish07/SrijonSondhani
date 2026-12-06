@@ -79,17 +79,41 @@ async function createConfirmedUser(email, role = 'MEMBER') {
 }
 
 async function run() {
-  console.log('Creating temporary test accounts in Supabase...');
+  console.log('Creating isolated temporary test accounts in Supabase...');
   const userA = await createConfirmedUser(memberAEmail, 'MEMBER');
   const userB = await createConfirmedUser(memberBEmail, 'MEMBER');
-  await createConfirmedUser(adminEmail, 'ADMIN');
+  const adminUser = await createConfirmedUser(adminEmail, 'ADMIN');
 
-  // 1. Anon visitor cannot read members
+  // ------------------------------------------------------------------------
+  // 1. ANONYMOUS VISITOR CHECKS (REST, RPC, Storage)
+  // ------------------------------------------------------------------------
   const anonClient = createAnonClient();
   const { data: anonMembers } = await anonClient.from('members').select('*');
-  assert.equal((anonMembers || []).length, 0, 'Anon should see 0 member rows');
+  assert.equal((anonMembers || []).length, 0, 'Anon must see 0 member rows');
 
-  // 2. Member A signs in and registers
+  const { data: anonRoles } = await anonClient.from('user_roles').select('*');
+  assert.equal((anonRoles || []).length, 0, 'Anon must see 0 user_roles rows');
+
+  const { error: anonRegErr } = await anonClient.rpc('register_member', {
+    p_full_name: 'Anon Attacker',
+    p_date_of_birth: '1995-01-01',
+  });
+  assert.ok(anonRegErr, 'Anon must NOT be able to execute register_member RPC');
+
+  const { error: anonAdminOverviewErr } = await anonClient.rpc(
+    'get_admin_dashboard_overview'
+  );
+  assert.ok(anonAdminOverviewErr, 'Anon must NOT access admin overview RPC');
+
+  const { error: anonRoleChangeErr } = await anonClient.rpc('set_member_role', {
+    p_target_user_id: userA.id,
+    p_new_role: 'ADMIN',
+  });
+  assert.ok(anonRoleChangeErr, 'Anon must NOT change member roles');
+
+  // ------------------------------------------------------------------------
+  // 2. MEMBER A REGISTRATION, PHOTO LOCK & HARDENING CHECKS
+  // ------------------------------------------------------------------------
   const clientA = createAnonClient();
   const { error: loginAErr } = await clientA.auth.signInWithPassword({
     email: memberAEmail,
@@ -108,64 +132,46 @@ async function run() {
   if (regAErr) throw regAErr;
   assert.ok(memberAId, 'Member A should register successfully');
 
-  // Detect whether migration 003 (member-UUID folder + set_initial_member_photo) is applied
-  const photoPath003 = `${memberAId}/profile.webp`;
+  const photoPathA = `${memberAId}/profile.webp`;
   const { error: up003Err } = await clientA.storage
     .from('member-photos')
-    .upload(photoPath003, WEBP_BYTES, { contentType: 'image/webp' });
+    .upload(photoPathA, WEBP_BYTES, { contentType: 'image/webp' });
+  assert.equal(up003Err, null, 'Member A should upload initial photo once');
+  uploadedObjectPaths.push(photoPathA);
 
-  let photoPathA;
-  let migration003Applied = false;
+  const { error: setInitialErr } = await clientA.rpc('set_initial_member_photo', {
+    p_member_id: memberAId,
+    p_photo_path: photoPathA,
+  });
+  assert.equal(setInitialErr, null, 'Member A should link initial photo once');
 
-  if (!up003Err) {
-    const { error: setInitialErr } = await clientA.rpc('set_initial_member_photo', {
-      p_member_id: memberAId,
-      p_photo_path: photoPath003,
-    });
-    if (setInitialErr) throw setInitialErr;
-    migration003Applied = true;
-    photoPathA = photoPath003;
-    uploadedObjectPaths.push(photoPathA);
+  // Anonymous cannot download Member A's private photo via public or authenticated URL
+  const publicPhotoRes = await fetch(
+    `${supabaseUrl}/storage/v1/object/public/member-photos/${photoPathA}`
+  );
+  assert.ok(!publicPhotoRes.ok, 'Private bucket must reject unauthenticated public download');
 
-    // Scenario 3: Member A cannot replace or delete own photo after initial registration
-    const { error: replaceSelfErr } = await clientA.storage
-      .from('member-photos')
-      .upload(photoPathA, WEBP_BYTES, { contentType: 'image/webp', upsert: true });
-    assert.ok(
-      replaceSelfErr,
-      'Member A must NOT be able to replace photo after registration'
-    );
+  // Member A cannot replace or delete own photo after registration
+  const { error: replaceSelfErr } = await clientA.storage
+    .from('member-photos')
+    .upload(photoPathA, WEBP_BYTES, { contentType: 'image/webp', upsert: true });
+  assert.ok(replaceSelfErr, 'Member A must NOT replace photo after registration');
 
-    const { data: delSelfData, error: delSelfErr } = await clientA.storage
-      .from('member-photos')
-      .remove([photoPathA]);
-    assert.ok(
-      delSelfErr || (delSelfData || []).length === 0,
-      'Member A must NOT be able to delete own photo'
-    );
+  const { data: delSelfData, error: delSelfErr } = await clientA.storage
+    .from('member-photos')
+    .remove([photoPathA]);
+  assert.ok(
+    delSelfErr || (delSelfData || []).length === 0,
+    'Member A must NOT delete own photo'
+  );
 
-    // Member A cannot clear profile_photo_url directly via PostgREST
-    const { data: clearedRows } = await clientA
-      .from('members')
-      .update({ profile_photo_url: null })
-      .eq('id', memberAId)
-      .select();
-    assert.equal(
-      (clearedRows || []).length,
-      0,
-      'Member A must NOT be able to clear profile_photo_url directly'
-    );
-  } else {
-    console.warn(
-      'Notice: Migration 003 not yet applied on live Supabase project; testing 002 legacy auth_user_id folder fallback. Run supabase/migrations/003_storage_and_member_photos.sql in SQL Editor.'
-    );
-    photoPathA = `${userA.id}/verify-a.webp`;
-    const { error: up002Err } = await clientA.storage
-      .from('member-photos')
-      .upload(photoPathA, WEBP_BYTES, { contentType: 'image/webp' });
-    if (up002Err) throw up002Err;
-    uploadedObjectPaths.push(photoPathA);
-  }
+  // Member A cannot clear profile_photo_url directly via PostgREST
+  const { data: clearedRows } = await clientA
+    .from('members')
+    .update({ profile_photo_url: null })
+    .eq('id', memberAId)
+    .select();
+  assert.equal((clearedRows || []).length, 0, 'Member A must NOT update members directly');
 
   // Duplicate registration by Member A must fail
   const { error: dupErr } = await clientA.rpc('register_member', {
@@ -174,7 +180,9 @@ async function run() {
   });
   assert.ok(dupErr, 'Duplicate registration must be rejected');
 
-  // 3. Member B signs in, registers, and attempts unauthorized cross-member/admin actions
+  // ------------------------------------------------------------------------
+  // 3. MEMBER B ISOLATION, ESCALATION & DIRECT API BYPASS CHECKS
+  // ------------------------------------------------------------------------
   const clientB = createAnonClient();
   const { error: loginBErr } = await clientB.auth.signInWithPassword({
     email: memberBEmail,
@@ -182,25 +190,59 @@ async function run() {
   });
   if (loginBErr) throw loginBErr;
 
-  const { error: regBErr } = await clientB.rpc('register_member', {
+  // Check whether Migration 004 hardening is live
+  let migration004Applied = true;
+  const spoofAttempt = await clientB
+    .from('members')
+    .insert({
+      auth_user_id: userB.id,
+      full_name: 'Photo Spoof Probe',
+      date_of_birth: '1999-01-01',
+      profile_photo_url: photoPathA,
+    })
+    .select('id');
+  if (!spoofAttempt.error) {
+    migration004Applied = false;
+    console.warn(
+      'PENDING MIGRATION 004: Direct POST /members with non-null profile_photo_url succeeded. Apply supabase/migrations/004_security_hardening.sql in Supabase SQL Editor.'
+    );
+    if (spoofAttempt.data?.[0]?.id) {
+      await adminService.from('members').delete().eq('id', spoofAttempt.data[0].id);
+    }
+  }
+
+  const { data: memberBId, error: regBErr } = await clientB.rpc('register_member', {
     p_full_name: 'Verify Member B',
     p_date_of_birth: '1999-09-12',
     p_contributions: ['Prose'],
   });
   if (regBErr) throw regBErr;
 
-  // Scenario 4: Member B cannot upload into Member A's folder
+  if (migration004Applied) {
+    const evilSocial = await clientB.from('member_social_links').insert({
+      member_id: memberBId,
+      platform: 'Instagram',
+      url: 'https://evil-phishing.example.com/steal',
+    });
+    assert.ok(evilSocial.error, 'Non-Instagram social URL must be rejected by DB constraint');
+
+    const httpSocial = await clientB.from('member_social_links').insert({
+      member_id: memberBId,
+      platform: 'Facebook',
+      url: 'http://facebook.com/insecure',
+    });
+    assert.ok(httpSocial.error, 'Insecure http:// social URL must be rejected by DB constraint');
+  }
+
+  // Member B cannot upload into Member A's folder
   const { error: crossUploadErr } = await clientB.storage
     .from('member-photos')
     .upload(`${memberAId}/intrusion.webp`, WEBP_BYTES, {
       contentType: 'image/webp',
     });
-  assert.ok(
-    crossUploadErr,
-    'Member B must NOT be able to upload into Member A folder'
-  );
+  assert.ok(crossUploadErr, 'Member B must NOT upload into Member A folder');
 
-  // Scenario 7: Member B cannot retrieve other members' data via direct queries
+  // Member B cannot retrieve other members' data via direct PostgREST queries
   const { data: bVisibleMembers } = await clientB.from('members').select('id');
   assert.equal((bVisibleMembers || []).length, 1);
   assert.notEqual(bVisibleMembers[0].id, memberAId);
@@ -223,7 +265,13 @@ async function run() {
     .eq('member_id', memberAId);
   assert.equal((bDirectSocialA || []).length, 0);
 
-  // Scenario 8 & 9: Member B cannot access admin dashboard or change roles
+  // Member B cannot read other users' roles, self-promote, or access admin RPCs
+  const { data: bOtherRoles } = await clientB
+    .from('user_roles')
+    .select('*')
+    .neq('user_id', userB.id);
+  assert.equal((bOtherRoles || []).length, 0);
+
   const { error: bAdminRpcErr } = await clientB.rpc('get_admin_dashboard_overview');
   assert.ok(bAdminRpcErr);
 
@@ -246,13 +294,15 @@ async function run() {
     .select();
   assert.equal((bUpdatedRoles || []).length, 0);
 
-  // Scenario 12: Member B cannot download Member A's private photo
+  // Member B cannot download Member A's private photo
   const { data: crossPhoto } = await clientB.storage
     .from('member-photos')
     .download(photoPathA);
   assert.equal(crossPhoto, null, 'Member B must not download Member A photo');
 
-  // 4. Admin signs in, verifies overview, photo access, admin replace/delete, and role changes
+  // ------------------------------------------------------------------------
+  // 4. ADMIN CHECKS (Overview, Photo Management, Role Promotion/Demotion)
+  // ------------------------------------------------------------------------
   const adminClient = createAnonClient();
   const { error: adminLoginErr } = await adminClient.auth.signInWithPassword({
     email: adminEmail,
@@ -272,32 +322,40 @@ async function run() {
   if (signedErr) throw signedErr;
   assert.ok(signedUrlData?.signedUrl);
 
-  if (migration003Applied) {
-    // Scenario 5 & 6: Admin can replace and delete Member A's photo
-    const { error: adminReplaceErr } = await adminClient.storage
+  // Admin replaces and deletes Member A's photo
+  const { error: adminReplaceErr } = await adminClient.storage
+    .from('member-photos')
+    .upload(photoPathA, WEBP_BYTES, { contentType: 'image/webp', upsert: true });
+  if (adminReplaceErr) throw adminReplaceErr;
+
+  const { error: adminRpcPhotoErr } = await adminClient.rpc(
+    'admin_set_member_photo',
+    { p_member_id: memberAId, p_photo_path: photoPathA }
+  );
+  if (adminRpcPhotoErr) throw adminRpcPhotoErr;
+
+  const { error: adminClearPhotoErr } = await adminClient.rpc(
+    'admin_set_member_photo',
+    { p_member_id: memberAId, p_photo_path: null }
+  );
+  if (adminClearPhotoErr) throw adminClearPhotoErr;
+
+  const { error: adminDelPhotoErr } = await adminClient.storage
+    .from('member-photos')
+    .remove([photoPathA]);
+  if (adminDelPhotoErr) throw adminDelPhotoErr;
+
+  if (migration004Applied) {
+    const { error: reuploadAfterAdminDelErr } = await clientA.storage
       .from('member-photos')
-      .upload(photoPathA, WEBP_BYTES, { contentType: 'image/webp', upsert: true });
-    if (adminReplaceErr) throw adminReplaceErr;
-
-    const { error: adminRpcPhotoErr } = await adminClient.rpc(
-      'admin_set_member_photo',
-      { p_member_id: memberAId, p_photo_path: photoPathA }
+      .upload(photoPathA, WEBP_BYTES, { contentType: 'image/webp' });
+    assert.ok(
+      reuploadAfterAdminDelErr,
+      'Member A must NOT re-upload photo after admin deletes it'
     );
-    if (adminRpcPhotoErr) throw adminRpcPhotoErr;
-
-    const { error: adminClearPhotoErr } = await adminClient.rpc(
-      'admin_set_member_photo',
-      { p_member_id: memberAId, p_photo_path: null }
-    );
-    if (adminClearPhotoErr) throw adminClearPhotoErr;
-
-    const { error: adminDelPhotoErr } = await adminClient.storage
-      .from('member-photos')
-      .remove([photoPathA]);
-    if (adminDelPhotoErr) throw adminDelPhotoErr;
   }
 
-  // Scenario 10: Admin promotes and demotes Member A
+  // Admin promotes and demotes Member A
   const { data: promotedRole, error: promoErr } = await adminClient.rpc('set_member_role', {
     p_target_user_id: userA.id,
     p_new_role: 'ADMIN',
@@ -312,10 +370,17 @@ async function run() {
   if (demoErr) throw demoErr;
   assert.equal(demotedRole, 'MEMBER');
 
+  // Verify adminUser can view admin endpoint & cannot corrupt roles with invalid role value
+  const { error: invalidRoleErr } = await adminClient.rpc('set_member_role', {
+    p_target_user_id: adminUser.id,
+    p_new_role: 'SUPERADMIN',
+  });
+  assert.ok(invalidRoleErr, 'Invalid role string must be rejected');
+
   console.log(
-    migration003Applied
-      ? 'All live Supabase Migration 003 RLS & Storage assertions PASSED.'
-      : 'Core live Supabase RLS assertions PASSED (run 003_storage_and_member_photos.sql to activate 003 Storage checks).'
+    migration004Applied
+      ? 'All live Supabase Migration 001–004 Security assertions PASSED.'
+      : 'Migrations 001–003 assertions PASSED; apply 004_security_hardening.sql in Supabase SQL Editor to enforce 004 hardening live.'
   );
 }
 

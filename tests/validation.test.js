@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getSafeSocialHref,
+  isValidUuid,
+  validatePasswordStrength,
   validateRegistrationPayload,
   validateSocialUrl,
 } from '../shared/validation.js';
 
 describe('Validation & Social URL Security', () => {
-  it('accepts and normalizes valid Instagram and Facebook URLs', () => {
+  it('accepts and normalizes valid HTTPS Instagram and Facebook URLs', () => {
     expect(validateSocialUrl('instagram.com/srijon.sondhani', 'instagram')).toEqual({
       valid: true,
       normalized: 'https://instagram.com/srijon.sondhani',
@@ -19,7 +22,13 @@ describe('Validation & Social URL Security', () => {
     });
   });
 
-  it('rejects javascript:, data:, and mismatched domains', () => {
+  it('rejects http://, javascript:, data:, embedded credentials, custom ports, and mismatched domains', () => {
+    expect(
+      validateSocialUrl('http://instagram.com/insecure', 'instagram').valid
+    ).toBe(false);
+    expect(
+      validateSocialUrl('http://facebook.com/insecure', 'facebook').valid
+    ).toBe(false);
     expect(
       validateSocialUrl('javascript:alert(1)', 'instagram').valid
     ).toBe(false);
@@ -32,9 +41,36 @@ describe('Validation & Social URL Security', () => {
     expect(
       validateSocialUrl('https://instagram.com/wrongplatform', 'facebook').valid
     ).toBe(false);
+    expect(
+      validateSocialUrl('https://user:pass@instagram.com/handle', 'instagram').valid
+    ).toBe(false);
+    expect(
+      validateSocialUrl('https://instagram.com:8443/handle', 'instagram').valid
+    ).toBe(false);
+    expect(getSafeSocialHref('javascript:alert(1)')).toBeNull();
+    expect(getSafeSocialHref('http://instagram.com/test')).toBeNull();
+    expect(getSafeSocialHref('https://instagram.com/test', 'instagram')).toBe(
+      'https://instagram.com/test'
+    );
   });
 
-  it('validates required fields and trims contributions cleanly', () => {
+  it('enforces strong passwords and rejects weak or email-derived passwords', () => {
+    expect(validatePasswordStrength('admin123', 'admin@test.com').valid).toBe(
+      false
+    );
+    expect(validatePasswordStrength('short1A', 'a@b.com').valid).toBe(false);
+    expect(validatePasswordStrength('alllowercase12', 'a@b.com').valid).toBe(
+      false
+    );
+    expect(
+      validatePasswordStrength('MoulishSecret1', 'moulish@example.com').valid
+    ).toBe(false);
+    expect(
+      validatePasswordStrength('StrongPassword123', 'member@example.com').valid
+    ).toBe(true);
+  });
+
+  it('validates required fields, trims contributions cleanly, and detects bot honeypots', () => {
     const ref = new Date(2026, 11, 4);
     const result = validateRegistrationPayload(
       {
@@ -59,9 +95,22 @@ describe('Validation & Social URL Security', () => {
     expect(result.sanitized.facebookLinks).toEqual([
       'https://facebook.com/sumon.writes',
     ]);
+
+    const botAttempt = validateRegistrationPayload(
+      {
+        email: 'bot@example.com',
+        password: 'StrongPassword123',
+        fullName: 'Bot Account',
+        dateOfBirth: '1997-08-19',
+        website: 'https://spam.example.com',
+      },
+      { requireCredentials: true, referenceDate: ref }
+    );
+    expect(botAttempt.valid).toBe(false);
+    expect(botAttempt.errors._bot).toBeDefined();
   });
 
-  it('flags missing full name, future DOB, and short passwords', () => {
+  it('flags missing full name, future DOB, control characters, and validates UUIDs', () => {
     const ref = new Date(2026, 11, 4);
     const result = validateRegistrationPayload(
       {
@@ -78,5 +127,8 @@ describe('Validation & Social URL Security', () => {
     expect(result.errors.password).toBeDefined();
     expect(result.errors.fullName).toBeDefined();
     expect(result.errors.dateOfBirth).toBeDefined();
+
+    expect(isValidUuid('550e8400-e29b-41d4-a716-446655440000')).toBe(true);
+    expect(isValidUuid('not-a-uuid')).toBe(false);
   });
 });

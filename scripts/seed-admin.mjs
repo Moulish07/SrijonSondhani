@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { validatePasswordStrength } from '../shared/validation.js';
 import { loadEnvFile } from '../server/env.js';
 import { createDatabase, runInTransaction } from '../server/db.js';
 import { hashPassword } from '../server/auth.js';
@@ -15,8 +16,9 @@ if (!email || !password) {
   process.exit(1);
 }
 
-if (password.length < 8) {
-  console.error('Error: INITIAL_ADMIN_PASSWORD must be at least 8 characters.');
+const pwdCheck = validatePasswordStrength(password, email);
+if (!pwdCheck.valid) {
+  console.error(`Error: Weak INITIAL_ADMIN_PASSWORD rejected. ${pwdCheck.error}`);
   process.exit(1);
 }
 
@@ -34,13 +36,13 @@ try {
       userId = existing.id;
       action = 'updated';
       db.prepare(
-        "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?"
+        "UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1, updated_at = datetime('now') WHERE id = ?"
       ).run(hashPassword(password), userId);
     } else {
       userId = crypto.randomUUID();
       action = 'created';
       db.prepare(
-        'INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)'
+        'INSERT INTO users (id, email, password_hash, token_version) VALUES (?, ?, ?, 1)'
       ).run(userId, email, hashPassword(password));
     }
 

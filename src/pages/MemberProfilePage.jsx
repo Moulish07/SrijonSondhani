@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { calculateAge, formatDisplayDate } from '../../shared/dates.js';
+import { getSafeSocialHref } from '../../shared/validation.js';
 import { AdminLayout } from '../components/AdminLayout.jsx';
 import { Avatar } from '../components/Avatar.jsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.jsx';
@@ -380,20 +381,24 @@ export function MemberProfilePage() {
             </p>
           ) : (
             <ul className="social-link-list">
-              {member.instagramLinks.map((link) => (
-                <li key={link.id}>
-                  <a
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="social-external-link"
-                  >
-                    <Instagram size={15} />
-                    <span>{link.url}</span>
-                    <ExternalLink size={13} />
-                  </a>
-                </li>
-              ))}
+              {member.instagramLinks.map((link) => {
+                const safeHref = getSafeSocialHref(link.url, 'instagram');
+                if (!safeHref) return null;
+                return (
+                  <li key={link.id}>
+                    <a
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="social-external-link"
+                    >
+                      <Instagram size={15} />
+                      <span>{safeHref}</span>
+                      <ExternalLink size={13} />
+                    </a>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -406,20 +411,24 @@ export function MemberProfilePage() {
             </p>
           ) : (
             <ul className="social-link-list">
-              {member.facebookLinks.map((link) => (
-                <li key={link.id}>
-                  <a
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="social-external-link"
-                  >
-                    <Facebook size={15} />
-                    <span>{link.url}</span>
-                    <ExternalLink size={13} />
-                  </a>
-                </li>
-              ))}
+              {member.facebookLinks.map((link) => {
+                const safeHref = getSafeSocialHref(link.url, 'facebook');
+                if (!safeHref) return null;
+                return (
+                  <li key={link.id}>
+                    <a
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="social-external-link"
+                    >
+                      <Facebook size={15} />
+                      <span>{safeHref}</span>
+                      <ExternalLink size={13} />
+                    </a>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

@@ -29,6 +29,10 @@ export const useEdgeRegistration =
   cleanEnvValue(import.meta.env.VITE_SUPABASE_USE_EDGE_REGISTER).toLowerCase() ===
   'true';
 
+export const turnstileSiteKey = cleanEnvValue(
+  import.meta.env.VITE_TURNSTILE_SITE_KEY || ''
+);
+
 export const hasValidSupabaseUrl = /^https?:\/\/[^/\s]+/i.test(supabaseUrl);
 export const isSupabaseConfigured = Boolean(
   hasValidSupabaseUrl && supabasePublicKey
@@ -43,6 +47,7 @@ export const supabaseConfigError = !hasValidSupabaseUrl
 export const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabasePublicKey, {
       auth: {
+        flowType: 'pkce',
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,

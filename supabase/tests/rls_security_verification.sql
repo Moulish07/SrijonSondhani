@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Srijon Sondhani — PostgreSQL / Supabase RLS & Storage Security Verification
--- Run inside Supabase SQL Editor after applying migrations 001, 002, and 003.
+-- Run inside Supabase SQL Editor after applying migrations 001, 002, 003, and 004.
 -- Runs inside a transaction and rolls back cleanly at the end.
 -- ============================================================================
 
@@ -36,12 +36,17 @@ BEGIN
   INSERT INTO public.member_contributions (member_id, contribution)
   VALUES (v_member_b_row, 'Member B private contribution');
 
-  -- 2. ANON cannot read members
+  -- 2. ANON has no privileges / sees 0 rows
   SET LOCAL ROLE anon;
-  SELECT count(*) INTO v_count FROM public.members WHERE id IN (v_member_a_row, v_member_b_row);
-  IF v_count <> 0 THEN
-    RAISE EXCEPTION 'SECURITY FAIL: anon could read % member rows', v_count;
-  END IF;
+  v_raised := false;
+  BEGIN
+    SELECT count(*) INTO v_count FROM public.members WHERE id IN (v_member_a_row, v_member_b_row);
+    IF v_count <> 0 THEN
+      RAISE EXCEPTION 'SECURITY FAIL: anon could read % member rows', v_count;
+    END IF;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_raised := true;
+  END;
   RESET ROLE;
 
   -- 3. MEMBER A isolation & Storage RLS tests
@@ -60,9 +65,32 @@ BEGIN
     RAISE EXCEPTION 'SECURITY FAIL: Member A read Member B contributions';
   END IF;
 
+  -- Member A CANNOT insert http:// or evil domain into member_social_links directly
+  v_raised := false;
+  BEGIN
+    INSERT INTO public.member_social_links (member_id, platform, url)
+    VALUES (v_member_a_row, 'Instagram', 'https://evil-phishing.example.com/test');
+  EXCEPTION WHEN check_violation THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Non-Instagram URL allowed in member_social_links';
+  END IF;
+
+  v_raised := false;
+  BEGIN
+    INSERT INTO public.member_social_links (member_id, platform, url)
+    VALUES (v_member_a_row, 'Facebook', 'http://facebook.com/insecure');
+  EXCEPTION WHEN check_violation THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Insecure http:// URL allowed in member_social_links';
+  END IF;
+
   -- Member A can upload initial {member_a_uuid}/profile.webp ONCE
-  INSERT INTO storage.objects (bucket_id, name, owner)
-  VALUES ('member-photos', v_member_a_row::text || '/profile.webp', v_member_a_id);
+  INSERT INTO storage.objects (bucket_id, name, owner, metadata)
+  VALUES ('member-photos', v_member_a_row::text || '/profile.webp', v_member_a_id, '{"mimetype":"image/webp"}'::jsonb);
 
   IF public.set_initial_member_photo(v_member_a_row, v_member_a_row::text || '/profile.webp') <> (v_member_a_row::text || '/profile.webp') THEN
     RAISE EXCEPTION 'FUNCTIONAL FAIL: Member A could not set initial photo path';
@@ -92,17 +120,25 @@ BEGIN
     RAISE EXCEPTION 'SECURITY FAIL: Member A updated own storage object';
   END IF;
 
-  DELETE FROM storage.objects WHERE bucket_id = 'member-photos' AND name = v_member_a_row::text || '/profile.webp';
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  IF v_count <> 0 THEN
-    RAISE EXCEPTION 'SECURITY FAIL: Member A deleted own storage object';
+  -- Verify Storage DELETE policy is strictly ADMIN-only (direct SQL DELETE blocked by Supabase storage.protect_delete; live HTTP Storage API tested by npm run verify:supabase)
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage'
+      AND tablename = 'objects'
+      AND policyname = 'member_photos_delete_admin_only'
+      AND cmd = 'DELETE'
+      AND 'authenticated' = ANY(roles::text[])
+      AND qual ~ 'is_admin\(\)'
+      AND qual !~ 'auth\.uid'
+  ) THEN
+    RAISE EXCEPTION 'SECURITY FAIL: member_photos_delete_admin_only policy missing or overly permissive';
   END IF;
 
   -- Member A CANNOT upload into Member B's folder
   v_raised := false;
   BEGIN
-    INSERT INTO storage.objects (bucket_id, name, owner)
-    VALUES ('member-photos', v_member_b_row::text || '/profile.webp', v_member_a_id);
+    INSERT INTO storage.objects (bucket_id, name, owner, metadata)
+    VALUES ('member-photos', v_member_b_row::text || '/profile.webp', v_member_a_id, '{"mimetype":"image/webp"}'::jsonb);
   EXCEPTION WHEN insufficient_privilege THEN
     v_raised := true;
   END;
@@ -119,7 +155,7 @@ BEGIN
   END;
   IF NOT v_raised THEN
     RAISE EXCEPTION 'SECURITY FAIL: Member A executed set_member_role';
-  END IF;
+  END;
 
   v_raised := false;
   BEGIN
@@ -129,7 +165,7 @@ BEGIN
   END;
   IF NOT v_raised THEN
     RAISE EXCEPTION 'SECURITY FAIL: Member A executed admin_set_member_photo';
-  END IF;
+  END;
   RESET ROLE;
 
   -- 4. ADMIN verification: replace/delete photo, promote/demote, last-admin block
@@ -141,15 +177,30 @@ BEGIN
     RAISE EXCEPTION 'FUNCTIONAL FAIL: Admin saw % rows (expected 2)', v_count;
   END IF;
 
-  DELETE FROM storage.objects WHERE bucket_id = 'member-photos' AND name = v_member_a_row::text || '/profile.webp';
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  IF v_count <> 1 THEN
-    RAISE EXCEPTION 'FUNCTIONAL FAIL: Admin could not delete member photo';
-  END IF;
+  -- Storage HTTP object deletion is verified via Supabase Storage API in scripts/verify-supabase-security.mjs
 
   IF public.admin_set_member_photo(v_member_a_row, NULL) IS NOT NULL THEN
     RAISE EXCEPTION 'FUNCTIONAL FAIL: Admin could not clear profile_photo_url';
   END IF;
+
+  -- Verify Member A STILL cannot re-upload after Admin cleared photo
+  RESET ROLE;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_member_a_id::text, 'role', 'authenticated')::text, true);
+  v_raised := false;
+  BEGIN
+    INSERT INTO storage.objects (bucket_id, name, owner, metadata)
+    VALUES ('member-photos', v_member_a_row::text || '/profile.webp', v_member_a_id, '{"mimetype":"image/webp"}'::jsonb);
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Member A re-uploaded photo after admin deleted it';
+  END IF;
+  RESET ROLE;
+
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin_id::text, 'role', 'authenticated')::text, true);
 
   IF public.set_member_role(v_member_a_id, 'ADMIN') <> 'ADMIN' THEN
     RAISE EXCEPTION 'FUNCTIONAL FAIL: Admin could not promote Member A';
@@ -174,7 +225,7 @@ BEGIN
   END IF;
   RESET ROLE;
 
-  RAISE NOTICE 'ALL RLS AND STORAGE SECURITY CHECKS PASSED';
+  RAISE NOTICE 'ALL RLS AND STORAGE SECURITY CHECKS (001-004) PASSED';
 END
 $$;
 

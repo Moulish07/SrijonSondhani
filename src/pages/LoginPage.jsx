@@ -1,18 +1,39 @@
 import { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import { TurnstileWidget } from '../components/TurnstileWidget.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
+import { turnstileSiteKey } from '../lib/supabaseClient.js';
 import { portalService } from '../services/portalService.js';
 
+function getSafeRedirectPath(rawPath) {
+  if (
+    typeof rawPath === 'string' &&
+    rawPath.startsWith('/') &&
+    !rawPath.startsWith('//')
+  ) {
+    return rawPath;
+  }
+  return null;
+}
+
 export function LoginPage() {
-  const { user, isAdmin, loading, signIn } = useAuth();
+  const { user, isAdmin, passwordRecoveryPending, loading, signIn } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const [resetMode, setResetMode] = useState(false);
+  const [resetNotice, setResetNotice] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  if (!loading && passwordRecoveryPending) {
+    return <Navigate to="/reset-password" replace />;
+  }
 
   if (!loading && user) {
     return (
@@ -26,20 +47,46 @@ export function LoginPage() {
   async function handleSubmit(event) {
     event.preventDefault();
     setError('');
+    setResetNotice('');
+    if (turnstileSiteKey && !captchaToken) {
+      setError('Please complete the verification challenge.');
+      return;
+    }
+
     setSubmitting(true);
 
     try {
-      const data = await signIn(email, password);
-      const from = location.state?.from;
+      if (resetMode) {
+        const res = await portalService.requestPasswordReset(
+          email,
+          captchaToken
+        );
+        setResetNotice(
+          res.localMode
+            ? 'Password reset emails require Supabase Auth mode.'
+            : 'If an account matches this email, a password reset link has been sent.'
+        );
+        setCaptchaReset((n) => n + 1);
+        return;
+      }
+
+      const data = await signIn(email, password, captchaToken);
+      const safeFrom = getSafeRedirectPath(location.state?.from);
       if (data.user?.role === 'ADMIN') {
-        navigate(from || '/admin/dashboard', { replace: true });
-      } else if (from && from.startsWith('/admin')) {
+        navigate(safeFrom || '/admin/dashboard', { replace: true });
+      } else if (safeFrom && safeFrom.startsWith('/admin')) {
         navigate('/unauthorized', { replace: true });
       } else {
         navigate('/member', { replace: true });
       }
     } catch (err) {
-      setError(err.message || 'Invalid email or password.');
+      setCaptchaReset((n) => n + 1);
+      setError(
+        err.message ||
+          (resetMode
+            ? 'Unable to send reset link.'
+            : 'Invalid email or password.')
+      );
     } finally {
       setSubmitting(false);
     }
@@ -49,9 +96,13 @@ export function LoginPage() {
     <div className="auth-container">
       <div className="page-intro">
         <span className="eyebrow">সৃজন সন্ধানী · Portal Access</span>
-        <h1 className="page-title">Sign In</h1>
+        <h1 className="page-title">
+          {resetMode ? 'Reset Password' : 'Sign In'}
+        </h1>
         <p className="page-subtitle">
-          Sign in with your administrator or member account credentials.
+          {resetMode
+            ? 'Enter your email address to receive a password reset link.'
+            : 'Sign in with your administrator or member account credentials.'}
         </p>
       </div>
 
@@ -70,6 +121,13 @@ export function LoginPage() {
           </div>
         )}
 
+        {resetNotice && (
+          <div className="alert alert-success" role="status">
+            <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{resetNotice}</span>
+          </div>
+        )}
+
         <div className="field-group">
           <label className="field-label" htmlFor="login-email">
             Email
@@ -85,20 +143,24 @@ export function LoginPage() {
           />
         </div>
 
-        <div className="field-group">
-          <label className="field-label" htmlFor="login-password">
-            Password
-          </label>
-          <input
-            id="login-password"
-            type="password"
-            autoComplete="current-password"
-            className="text-input"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-          />
-        </div>
+        {!resetMode && (
+          <div className="field-group">
+            <label className="field-label" htmlFor="login-password">
+              Password
+            </label>
+            <input
+              id="login-password"
+              type="password"
+              autoComplete="current-password"
+              className="text-input"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+        )}
+
+        <TurnstileWidget onToken={setCaptchaToken} resetSignal={captchaReset} />
 
         <button
           type="submit"
@@ -106,12 +168,40 @@ export function LoginPage() {
           disabled={submitting}
           style={{ width: '100%' }}
         >
-          {submitting ? 'Signing in…' : 'Sign In'}
+          {submitting
+            ? resetMode
+              ? 'Sending link…'
+              : 'Signing in…'
+            : resetMode
+              ? 'Send Reset Link'
+              : 'Sign In'}
         </button>
 
-        <p className="field-hint" style={{ textAlign: 'center' }}>
-          New member? <Link to="/register">Complete registration here</Link>.
-        </p>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <button
+            type="button"
+            className="text-link-button"
+            onClick={() => {
+              setResetMode((prev) => !prev);
+              setError('');
+              setResetNotice('');
+            }}
+          >
+            {resetMode ? 'Back to sign in' : 'Forgot password?'}
+          </button>
+
+          <span className="field-hint">
+            New member? <Link to="/register">Register</Link>
+          </span>
+        </div>
       </form>
     </div>
   );

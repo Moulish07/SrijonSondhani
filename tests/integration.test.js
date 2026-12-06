@@ -17,7 +17,7 @@ const FAKE_WEBP_BUFFER = Buffer.from([
   0x56, 0x50, 0x38, 0x20, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ]);
 
-describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
+describe('Srijon Sondhani Security, Auth & Hardening Integration', () => {
   let tempDir;
   let db;
   let app;
@@ -50,6 +50,10 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
       uploadDir,
       sessionSecret: 'test-session-secret-with-adequate-length',
       serveStatic: false,
+      rateLimit: {
+        loginMaxAttempts: 20,
+        registerMaxAttempts: 20,
+      },
     });
   });
 
@@ -58,7 +62,19 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('blocks unauthenticated requests to own profile, admin endpoints, and private photos', async () => {
+  it('sets security headers and prevents caching of authenticated API responses', async () => {
+    const res = await request(app).get('/api/auth/session');
+    expect(res.status).toBe(200);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['x-frame-options']).toBe('DENY');
+    expect(res.headers['referrer-policy']).toBe(
+      'strict-origin-when-cross-origin'
+    );
+    expect(res.headers['content-security-policy']).toContain("object-src 'none'");
+    expect(res.headers['cache-control']).toContain('no-store');
+  });
+
+  it('blocks unauthenticated requests, malformed UUIDs, and cross-origin CSRF POSTs', async () => {
     expect((await request(app).get('/api/members/me')).status).toBe(401);
     expect((await request(app).get('/api/admin/overview')).status).toBe(401);
 
@@ -66,11 +82,17 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
       .patch(`/api/admin/users/${adminUserId}/role`)
       .send({ role: 'MEMBER' });
     expect(roleRes.status).toBe(401);
+
+    const csrfRes = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'https://evil-attacker.example.com')
+      .send({ email: adminEmail, password: adminPassword });
+    expect(csrfRes.status).toBe(403);
   });
 
-  it('rejects disguised non-image uploads (magic-byte validation)', async () => {
+  it('rejects disguised non-image uploads, insecure http social URLs, weak passwords, and bot honeypots', async () => {
     const agent = request.agent(app);
-    const res = await agent
+    const svgRes = await agent
       .post('/api/register')
       .field('email', 'svg.attacker@example.com')
       .field('password', 'Password123!')
@@ -81,11 +103,30 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
         contentType: 'image/jpeg',
       });
 
-    expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/JPEG, PNG, or WebP/i);
+    expect(svgRes.status).toBe(400);
+    expect(svgRes.body.error).toMatch(/JPEG, PNG, or WebP/i);
+
+    const httpRes = await request(app)
+      .post('/api/register')
+      .field('email', 'http.user@example.com')
+      .field('password', 'Password123!')
+      .field('fullName', 'HTTP Tester')
+      .field('dateOfBirth', '1998-03-10')
+      .field('instagramLinks', JSON.stringify(['http://instagram.com/bad']));
+    expect(httpRes.status).toBe(400);
+    expect(httpRes.body.fieldErrors?.instagramLinks).toMatch(/https:\/\//i);
+
+    const botRes = await request(app)
+      .post('/api/register')
+      .field('email', 'bot.user@example.com')
+      .field('password', 'Password123!')
+      .field('website', 'https://spam.invalid')
+      .field('fullName', 'Bot Tester')
+      .field('dateOfBirth', '1998-03-10');
+    expect(botRes.status).toBe(400);
   });
 
-  it('registers a member, prevents role spoofing & duplicate registration, and isolates MEMBER accounts', async () => {
+  it('registers a member, prevents role spoofing & duplicate registration, isolates MEMBER accounts, and revokes tokens on logout', async () => {
     const memberAgent = request.agent(app);
 
     const regRes = await memberAgent
@@ -123,8 +164,23 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
     expect(meRes.body.fullName).toBe('অর্জুন মুখোপাধ্যায়');
     expect(meRes.body.contributions).toHaveLength(2);
 
-    // Member can access their own private photo
-    expect((await memberAgent.get(meRes.body.photoUrl)).status).toBe(200);
+    // Member can access their own private photo with hardened CSP
+    const ownPhoto = await memberAgent.get(meRes.body.photoUrl);
+    expect(ownPhoto.status).toBe(200);
+    expect(ownPhoto.headers['content-security-policy']).toBe("default-src 'none'");
+
+    // Capture cookie before logout to verify server-side token_version revocation
+    const loginForReplay = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'arjun@example.com', password: 'MemberPass123!' });
+    const stolenCookie = loginForReplay.headers['set-cookie'];
+    expect(stolenCookie).toBeDefined();
+
+    await request(app).post('/api/auth/logout').set('Cookie', stolenCookie);
+    const replayAfterLogout = await request(app)
+      .get('/api/members/me')
+      .set('Cookie', stolenCookie);
+    expect(replayAfterLogout.status).toBe(401);
 
     // Duplicate registration using the same authenticated session must fail
     const dupSessionRes = await memberAgent
@@ -160,7 +216,7 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
     const reg2Res = await member2Agent
       .post('/api/register')
       .field('email', 'meera@example.com')
-      .field('password', 'MeeraPass123!')
+      .field('password', 'LiteraryPass123!')
       .field('fullName', 'Meera Bose')
       .field('dateOfBirth', '1999-12-31')
       .attach('photo', FAKE_JPEG_BUFFER, {
@@ -219,6 +275,11 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
       .send({ email: adminEmail, password: adminPassword });
     expect(loginRes.status).toBe(200);
     expect(loginRes.body.user.role).toBe('ADMIN');
+
+    // Malformed UUID rejected cleanly
+    expect((await adminAgent.get('/api/admin/members/not-a-uuid')).status).toBe(
+      400
+    );
 
     // Cannot demote the sole remaining administrator
     const lastAdminDemote = await adminAgent
@@ -303,5 +364,28 @@ describe('Srijon Sondhani Phase 1 Security & Auth Integration', () => {
 
     const postDemoteOverview = await arjunAgent.get('/api/admin/overview');
     expect(postDemoteOverview.status).toBe(403);
+  });
+
+  it('enforces login rate limiting to prevent brute-force credential attacks', async () => {
+    const throttledApp = createApp({
+      db,
+      uploadDir: tempDir,
+      sessionSecret: 'test-session-secret-with-adequate-length',
+      serveStatic: false,
+      rateLimit: { loginMaxAttempts: 3, registerMaxAttempts: 3 },
+    });
+
+    for (let i = 0; i < 3; i += 1) {
+      const attempt = await request(throttledApp)
+        .post('/api/auth/login')
+        .send({ email: adminEmail, password: 'WrongPassword!1' });
+      expect(attempt.status).toBe(401);
+    }
+
+    const blocked = await request(throttledApp)
+      .post('/api/auth/login')
+      .send({ email: adminEmail, password: 'WrongPassword!1' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
   });
 });

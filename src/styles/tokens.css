@@ -1,42 +1,48 @@
 :root {
   color-scheme: dark;
 
-  /* Dark Glassmorphism Black & Violet Palette */
-  --color-bg: #0b0910;
-  --color-bg-secondary: #13101b;
-  --color-glass: rgba(35, 27, 48, 0.55);
-  --color-glass-elevated: rgba(44, 34, 60, 0.72);
-  --color-glass-header: rgba(19, 16, 27, 0.72);
-  --color-glass-input: rgba(19, 16, 27, 0.66);
-  --color-glass-fallback: #1d1729;
-  --color-glass-elevated-fallback: #261f35;
+  /* Softened Black-Violet Glassmorphism Palette */
+  --color-bg: #211D29;
+  --color-bg-secondary: #292333;
+  --color-glass: rgba(65, 52, 82, 0.48);
+  --color-glass-elevated: rgba(79, 64, 99, 0.55);
+  --color-glass-header: rgba(41, 35, 51, 0.72);
+  --color-glass-drawer: rgba(41, 35, 51, 0.92);
+  --color-glass-input: rgba(33, 29, 41, 0.62);
+  --color-glass-input-focus: rgba(33, 29, 41, 0.82);
+  --color-glass-subsurface: rgba(41, 35, 51, 0.46);
+  --color-glass-backdrop: rgba(24, 20, 32, 0.66);
+  --color-glass-fallback: #382E47;
+  --color-glass-elevated-fallback: #473B59;
 
-  --color-primary: #9274c7;
-  --color-primary-hover: #72549f;
-  --color-primary-soft: #a589d6;
-  --color-lavender: #c8b5ea;
-  --color-lavender-subtle: rgba(146, 116, 199, 0.14);
+  --color-primary: #A58ACB;
+  --color-primary-hover: #9274B8;
+  --color-primary-soft: #B59CD8;
+  --color-lavender: #C5B0E1;
+  --color-lavender-subtle: rgba(165, 138, 203, 0.14);
 
-  --color-text: #f5f1fa;
-  --color-text-muted: #b4aabe;
+  --color-text: #F5F0FA;
+  --color-text-muted: #C0B5CD;
+  --color-placeholder: #9A8EAD;
+  --color-btn-primary-text: #1A1523;
 
   /* Translucent Borders & Inner Highlights */
-  --color-border: rgba(180, 150, 220, 0.18);
-  --color-border-strong: rgba(180, 150, 220, 0.3);
+  --color-border: rgba(197, 176, 225, 0.20);
+  --color-border-strong: rgba(197, 176, 225, 0.34);
   --glass-blur: blur(16px);
   --glass-blur-modal: blur(20px);
-  --glass-highlight: inset 0 1px 0 rgba(245, 241, 250, 0.08);
+  --glass-highlight: inset 0 1px 0 rgba(245, 240, 250, 0.11);
 
   /* Understated Literary Semantic States */
-  --color-danger: #f0b2ba;
-  --color-danger-bg: rgba(54, 24, 34, 0.62);
-  --color-danger-border: rgba(212, 112, 130, 0.34);
-  --color-success: #a2dec1;
-  --color-success-bg: rgba(20, 44, 34, 0.62);
-  --color-success-border: rgba(108, 189, 150, 0.32);
-  --color-info: #d4c4f1;
-  --color-info-bg: rgba(42, 32, 62, 0.62);
-  --color-info-border: rgba(180, 150, 220, 0.28);
+  --color-danger: #F2BCC3;
+  --color-danger-bg: rgba(74, 34, 46, 0.58);
+  --color-danger-border: rgba(224, 132, 148, 0.36);
+  --color-success: #ADE3C8;
+  --color-success-bg: rgba(31, 62, 49, 0.56);
+  --color-success-border: rgba(118, 198, 159, 0.34);
+  --color-info: #D6C7EE;
+  --color-info-bg: rgba(65, 52, 82, 0.58);
+  --color-info-border: rgba(197, 176, 225, 0.30);
 
   /* Typography */
   --font-sans: 'Plus Jakarta Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -52,7 +58,7 @@
   --radius-pill: 999px;
 
   /* Soft Natural Shadows & Focus Ring */
-  --shadow-glass: 0 12px 32px rgba(4, 2, 9, 0.4);
-  --shadow-elevated: 0 22px 52px rgba(4, 2, 9, 0.62);
-  --focus-ring: 0 0 0 3px rgba(146, 116, 199, 0.32);
+  --shadow-glass: 0 12px 32px rgba(16, 12, 24, 0.32);
+  --shadow-elevated: 0 22px 52px rgba(14, 10, 22, 0.48);
+  --focus-ring: 0 0 0 3px rgba(165, 138, 203, 0.32);
 }

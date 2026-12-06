@@ -26,6 +26,8 @@ function createUnconfiguredProductionAdapter() {
     async signOut() {
       return { ok: true };
     },
+    requestPasswordReset: rejectUnconfigured,
+    updatePassword: rejectUnconfigured,
     registerMember: rejectUnconfigured,
     getMyMemberProfile: rejectUnconfigured,
     getAdminOverview: rejectUnconfigured,

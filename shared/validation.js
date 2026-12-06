@@ -3,8 +3,20 @@ import { calculateAge, parseCalendarDate } from './dates.js';
 export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_ORIGINAL_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_CONTRIBUTIONS = 20;
+export const MAX_SOCIAL_LINKS_PER_PLATFORM = 10;
+export const MIN_PASSWORD_LENGTH = 10;
+export const MAX_PASSWORD_LENGTH = 128;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Reject C0 control characters (allowing newline/tab in multiline contributions only)
+const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+const MULTILINE_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+const WEAK_PASSWORD_PATTERN =
+  /^(password|admin|qwerty|letmein|welcome|srijonsondhani)\d*$/i;
 
 const PLATFORM_HOSTS = {
   instagram: new Set(['instagram.com', 'www.instagram.com', 'instagr.am']),
@@ -18,8 +30,69 @@ const PLATFORM_HOSTS = {
 };
 
 /**
+ * Validate standard UUID format to reject malformed route or query parameters early.
+ * @param {string} value
+ * @returns {boolean}
+ */
+export function isValidUuid(value) {
+  return typeof value === 'string' && UUID_RE.test(value.trim());
+}
+
+/**
+ * Enforce strong password complexity without paid external services.
+ * @param {string} password
+ * @param {string} [email]
+ * @returns {{ valid: boolean, error?: string }}
+ */
+export function validatePasswordStrength(password, email = '') {
+  const pwd = String(password ?? '');
+
+  if (pwd.length < MIN_PASSWORD_LENGTH) {
+    return {
+      valid: false,
+      error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+    };
+  }
+  if (pwd.length > MAX_PASSWORD_LENGTH) {
+    return {
+      valid: false,
+      error: `Password must be ${MAX_PASSWORD_LENGTH} characters or fewer.`,
+    };
+  }
+  if (!/[a-z]/.test(pwd) || !/[A-Z]/.test(pwd) || !/[0-9]/.test(pwd)) {
+    return {
+      valid: false,
+      error:
+        'Password must include uppercase letters, lowercase letters, and a number.',
+    };
+  }
+
+  const normalizedPwd = pwd.toLowerCase();
+  if (WEAK_PASSWORD_PATTERN.test(normalizedPwd)) {
+    return {
+      valid: false,
+      error: 'Please choose a less common password.',
+    };
+  }
+
+  const localPart = String(email ?? '')
+    .trim()
+    .toLowerCase()
+    .split('@')[0];
+  if (localPart && localPart.length >= 4 && normalizedPwd.includes(localPart)) {
+    return {
+      valid: false,
+      error: 'Password must not contain your email name.',
+    };
+  }
+
+  return { valid: true };
+}
+
+/**
  * Validate and normalize an Instagram or Facebook profile URL.
- * Rejects dangerous protocols (javascript:, data:, file:) and unrelated hosts.
+ * Requires strict HTTPS destinations and rejects embedded credentials,
+ * non-standard ports, dangerous protocols, and unrelated hosts.
  *
  * @param {string} rawValue
  * @param {'instagram' | 'facebook'} platform
@@ -31,16 +104,27 @@ export function validateSocialUrl(rawValue, platform) {
     return { valid: true, normalized: '' };
   }
 
-  // Reject explicit non-HTTP schemes immediately before attempting normalization
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+  if (SINGLE_LINE_CONTROL_RE.test(trimmed) || /\s/.test(trimmed)) {
     return {
       valid: false,
       normalized: trimmed,
-      error: 'URL must start with https:// or http://.',
+      error: 'URL cannot contain spaces or control characters.',
     };
   }
 
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  // Reject explicit non-HTTPS schemes immediately (including insecure http://)
+  if (
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) &&
+    !/^https:\/\//i.test(trimmed)
+  ) {
+    return {
+      valid: false,
+      normalized: trimmed,
+      error: 'URL must use https://.',
+    };
+  }
+
+  const candidate = /^https:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 
   let parsed;
   try {
@@ -53,11 +137,19 @@ export function validateSocialUrl(rawValue, platform) {
     };
   }
 
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+  if (parsed.protocol !== 'https:') {
     return {
       valid: false,
       normalized: trimmed,
-      error: 'Only http:// and https:// URLs are allowed.',
+      error: 'Only https:// URLs are allowed.',
+    };
+  }
+
+  if (parsed.username || parsed.password || parsed.port) {
+    return {
+      valid: false,
+      normalized: trimmed,
+      error: 'URL must not include credentials or custom ports.',
     };
   }
 
@@ -74,7 +166,10 @@ export function validateSocialUrl(rawValue, platform) {
     };
   }
 
-  if (parsed.pathname === '/' && !parsed.search) {
+  if (
+    (parsed.pathname === '/' && !parsed.search) ||
+    parsed.pathname.startsWith('//')
+  ) {
     return {
       valid: false,
       normalized: trimmed,
@@ -82,7 +177,34 @@ export function validateSocialUrl(rawValue, platform) {
     };
   }
 
-  return { valid: true, normalized: parsed.toString() };
+  const normalized = parsed.toString();
+  if (normalized.length > 500) {
+    return {
+      valid: false,
+      normalized: trimmed,
+      error: 'URL must be 500 characters or fewer.',
+    };
+  }
+
+  return { valid: true, normalized };
+}
+
+/**
+ * Defense-in-depth UI helper before rendering any external <a href> link.
+ * @param {string} rawUrl
+ * @param {'instagram' | 'facebook'} [platform]
+ * @returns {string | null}
+ */
+export function getSafeSocialHref(rawUrl, platform) {
+  if (platform) {
+    const res = validateSocialUrl(rawUrl, platform);
+    return res.valid && res.normalized ? res.normalized : null;
+  }
+  const ig = validateSocialUrl(rawUrl, 'instagram');
+  if (ig.valid && ig.normalized) return ig.normalized;
+  const fb = validateSocialUrl(rawUrl, 'facebook');
+  if (fb.valid && fb.normalized) return fb.normalized;
+  return null;
 }
 
 /**
@@ -105,6 +227,12 @@ export function validateSocialList(items, platform) {
     }
   });
 
+  if (values.length > MAX_SOCIAL_LINKS_PER_PLATFORM) {
+    errors.push(
+      `You may enter at most ${MAX_SOCIAL_LINKS_PER_PLATFORM} links per platform.`
+    );
+  }
+
   return { values, errors };
 }
 
@@ -117,7 +245,20 @@ export function validateContributions(items) {
   const list = Array.isArray(items) ? items : [];
   const cleaned = list.map((item) => String(item ?? '').trim()).filter(Boolean);
 
+  if (cleaned.length > MAX_CONTRIBUTIONS) {
+    return {
+      values: cleaned,
+      error: `You may add up to ${MAX_CONTRIBUTIONS} contribution entries.`,
+    };
+  }
+
   for (const entry of cleaned) {
+    if (MULTILINE_CONTROL_RE.test(entry)) {
+      return {
+        values: cleaned,
+        error: 'Contributions contain unsupported control characters.',
+      };
+    }
     if (entry.length > 1000) {
       return {
         values: cleaned,
@@ -133,6 +274,7 @@ export function validateContributions(items) {
  * Validate complete registration payload consistently on client and server.
  *
  * @param {object} input
+ * @param {object} [options]
  * @param {boolean} [options.requireCredentials]
  * @param {Date} [options.referenceDate]
  */
@@ -142,40 +284,49 @@ export function validateRegistrationPayload(
 ) {
   const errors = {};
 
-  const email = String(input.email ?? '').trim().toLowerCase();
-  const password = String(input.password ?? '');
+  if (typeof input?.website === 'string' && input.website.trim().length > 0) {
+    errors._bot = 'Invalid registration submission.';
+  }
+
+  const email = String(input?.email ?? '').trim().toLowerCase();
+  const password = String(input?.password ?? '');
   if (requireCredentials) {
-    if (!EMAIL_RE.test(email)) {
+    if (!EMAIL_RE.test(email) || email.length > 254) {
       errors.email = 'Please enter a valid email address.';
     }
-    if (password.length < 8) {
-      errors.password = 'Password must be at least 8 characters long.';
+    const pwdCheck = validatePasswordStrength(password, email);
+    if (!pwdCheck.valid) {
+      errors.password = pwdCheck.error;
     }
   }
 
-  const fullName = String(input.fullName ?? '').trim();
-  if (fullName.length < 2 || fullName.length > 120) {
-    errors.fullName = 'Full name must be between 2 and 120 characters.';
+  const fullName = String(input?.fullName ?? '').trim();
+  if (
+    fullName.length < 2 ||
+    fullName.length > 120 ||
+    SINGLE_LINE_CONTROL_RE.test(fullName)
+  ) {
+    errors.fullName = 'Full name must be between 2 and 120 valid characters.';
   }
 
-  const dobStr = String(input.dateOfBirth ?? '').trim();
+  const dobStr = String(input?.dateOfBirth ?? '').trim();
   const parsedDob = parseCalendarDate(dobStr);
   const age = parsedDob ? calculateAge(dobStr, referenceDate) : null;
   if (!parsedDob || parsedDob.year < 1900 || age === null || age < 0 || age > 125) {
     errors.dateOfBirth = 'Please select a valid date of birth in the past.';
   }
 
-  const contribResult = validateContributions(input.contributions);
+  const contribResult = validateContributions(input?.contributions);
   if (contribResult.error) {
     errors.contributions = contribResult.error;
   }
 
-  const igResult = validateSocialList(input.instagramLinks, 'instagram');
+  const igResult = validateSocialList(input?.instagramLinks, 'instagram');
   if (igResult.errors.length > 0) {
     errors.instagramLinks = igResult.errors[0];
   }
 
-  const fbResult = validateSocialList(input.facebookLinks, 'facebook');
+  const fbResult = validateSocialList(input?.facebookLinks, 'facebook');
   if (fbResult.errors.length > 0) {
     errors.facebookLinks = fbResult.errors[0];
   }

@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { validatePasswordStrength } from '../shared/validation.js';
 import { loadEnvFile } from '../server/env.js';
 
 loadEnvFile();
@@ -40,9 +41,17 @@ if (
   process.exit(1);
 }
 
-if (!adminEmail || adminPassword.length < 8) {
+if (!adminEmail || !adminPassword) {
   console.error(
-    'Error: INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD (min 8 chars) must be set in .env.'
+    'Error: INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD must be set in .env.'
+  );
+  process.exit(1);
+}
+
+const pwdCheck = validatePasswordStrength(adminPassword, adminEmail);
+if (!pwdCheck.valid) {
+  console.error(
+    `Error: Weak INITIAL_ADMIN_PASSWORD rejected. ${pwdCheck.error}`
   );
   process.exit(1);
 }

@@ -9,6 +9,7 @@ export function AuthProvider({ children }) {
     hasRegisteredProfile: false,
     memberId: null,
   });
+  const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const refreshSession = useCallback(async () => {
@@ -32,7 +33,10 @@ export function AuthProvider({ children }) {
     refreshSession();
 
     if (typeof portalService.subscribeAuthChanges === 'function') {
-      return portalService.subscribeAuthChanges((nextSession) => {
+      return portalService.subscribeAuthChanges((nextSession, event) => {
+        if (event === 'PASSWORD_RECOVERY') {
+          setPasswordRecoveryPending(true);
+        }
         setSession({
           user: nextSession?.user ?? null,
           hasRegisteredProfile: Boolean(nextSession?.hasRegisteredProfile),
@@ -44,8 +48,9 @@ export function AuthProvider({ children }) {
     return undefined;
   }, [refreshSession]);
 
-  const signIn = useCallback(async (email, password) => {
-    const data = await portalService.signIn(email, password);
+  const signIn = useCallback(async (email, password, captchaToken) => {
+    const data = await portalService.signIn(email, password, captchaToken);
+    setPasswordRecoveryPending(false);
     setSession({
       user: data.user ?? null,
       hasRegisteredProfile: Boolean(data.hasRegisteredProfile),
@@ -55,8 +60,16 @@ export function AuthProvider({ children }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    await portalService.signOut();
-    setSession({ user: null, hasRegisteredProfile: false, memberId: null });
+    try {
+      await portalService.signOut();
+    } finally {
+      setPasswordRecoveryPending(false);
+      setSession({ user: null, hasRegisteredProfile: false, memberId: null });
+    }
+  }, []);
+
+  const clearPasswordRecovery = useCallback(() => {
+    setPasswordRecoveryPending(false);
   }, []);
 
   return (
@@ -66,6 +79,8 @@ export function AuthProvider({ children }) {
         hasRegisteredProfile: session.hasRegisteredProfile,
         memberId: session.memberId,
         isAdmin: session.user?.role === 'ADMIN',
+        passwordRecoveryPending,
+        clearPasswordRecovery,
         loading,
         refreshSession,
         signIn,

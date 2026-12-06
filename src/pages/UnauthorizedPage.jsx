@@ -13,7 +13,7 @@ export function UnauthorizedPage() {
             display: 'inline-flex',
             padding: 13,
             borderRadius: 'var(--radius-photo)',
-            backgroundColor: 'rgba(44, 34, 60, 0.72)',
+            backgroundColor: 'var(--color-glass-elevated)',
             border: '1px solid var(--color-border-strong)',
             color: 'var(--color-lavender)',
             marginBottom: 16,

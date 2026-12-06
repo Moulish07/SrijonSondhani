@@ -28,6 +28,7 @@ export function createDatabase(
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
+      token_version INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -37,6 +38,11 @@ export function createDatabase(
       user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
       role TEXT NOT NULL DEFAULT 'MEMBER' CHECK (role IN ('MEMBER', 'ADMIN')),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS revoked_tokens (
+      jti TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS members (
@@ -61,7 +67,7 @@ export function createDatabase(
       id TEXT PRIMARY KEY,
       member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
       platform TEXT NOT NULL CHECK (platform IN ('Instagram', 'Facebook')),
-      url TEXT NOT NULL CHECK (length(url) <= 500),
+      url TEXT NOT NULL CHECK (length(url) <= 500 AND url LIKE 'https://%'),
       sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -73,6 +79,14 @@ export function createDatabase(
     CREATE INDEX IF NOT EXISTS idx_contributions_member ON member_contributions(member_id, sort_order);
     CREATE INDEX IF NOT EXISTS idx_social_links_member ON member_social_links(member_id, platform, sort_order);
   `);
+
+  // Backward-compatible migration for existing SQLite files lacking token_version
+  const userCols = db.prepare('PRAGMA table_info(users)').all();
+  if (!userCols.some((c) => c.name === 'token_version')) {
+    db.exec(
+      'ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;'
+    );
+  }
 
   return db;
 }

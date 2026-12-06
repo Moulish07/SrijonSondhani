@@ -1,7 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout.jsx';
 import { ProtectedRoute } from './components/ProtectedRoute.jsx';
-import { AuthProvider } from './context/AuthContext.jsx';
+import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import { AdminBirthdaysPage } from './pages/AdminBirthdaysPage.jsx';
 import { AdminDashboardPage } from './pages/AdminDashboardPage.jsx';
 import { AdminMembersPage } from './pages/AdminMembersPage.jsx';
@@ -9,7 +9,16 @@ import { LoginPage } from './pages/LoginPage.jsx';
 import { MemberLandingPage } from './pages/MemberLandingPage.jsx';
 import { MemberProfilePage } from './pages/MemberProfilePage.jsx';
 import { RegisterPage } from './pages/RegisterPage.jsx';
+import { ResetPasswordPage } from './pages/ResetPasswordPage.jsx';
 import { UnauthorizedPage } from './pages/UnauthorizedPage.jsx';
+
+function RecoveryGuard({ children }) {
+  const { passwordRecoveryPending } = useAuth();
+  if (passwordRecoveryPending) {
+    return <Navigate to="/reset-password" replace />;
+  }
+  return children;
+}
 
 export function App() {
   return (
@@ -17,9 +26,24 @@ export function App() {
       <AuthProvider>
         <Layout>
           <Routes>
-            <Route path="/" element={<RegisterPage />} />
-            <Route path="/register" element={<RegisterPage />} />
+            <Route
+              path="/"
+              element={
+                <RecoveryGuard>
+                  <RegisterPage />
+                </RecoveryGuard>
+              }
+            />
+            <Route
+              path="/register"
+              element={
+                <RecoveryGuard>
+                  <RegisterPage />
+                </RecoveryGuard>
+              }
+            />
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route
               path="/member"
               element={

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, ExternalLink } from 'lucide-react';
 import { calculateAge, formatDisplayDate } from '../../shared/dates.js';
+import { getSafeSocialHref } from '../../shared/validation.js';
 import { Avatar } from '../components/Avatar.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { portalService } from '../services/portalService.js';
@@ -148,19 +149,23 @@ export function MemberLandingPage() {
               <div className="detail-label">Submitted Social Links</div>
               <ul className="social-link-list">
                 {[...profile.instagramLinks, ...profile.facebookLinks].map(
-                  (link) => (
-                    <li key={link.id}>
-                      <a
-                        href={link.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="social-external-link"
-                      >
-                        {link.url}
-                        <ExternalLink size={14} />
-                      </a>
-                    </li>
-                  )
+                  (link) => {
+                    const safeHref = getSafeSocialHref(link.url);
+                    if (!safeHref) return null;
+                    return (
+                      <li key={link.id}>
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="social-external-link"
+                        >
+                          {safeHref}
+                          <ExternalLink size={14} />
+                        </a>
+                      </li>
+                    );
+                  }
                 )}
               </ul>
             </div>

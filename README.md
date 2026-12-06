@@ -6,8 +6,9 @@ Minimal, secure, dark-themed membership portal for the Bengali literary and crea
 
 ## Features & Routes
 
-- `/` & `/register` — Public member registration with browser-side WebP photo optimisation (max `512 × 512 px`, targeting `150–200 KB`), live age calculation from date of birth, multi-entry contributions, Instagram/Facebook links, and duplicate-account protection.
-- `/login` — Email/password authentication with persistent sessions and role-based redirection (`ADMIN` → `/admin/dashboard`, `MEMBER` → `/member`).
+- `/` & `/register` — Minimal public member registration with subtle CSS falling-leaf backdrop, browser-side WebP photo optimisation (max `512 × 512 px`, targeting `150–200 KB`), live age calculation from date of birth, multi-entry contributions, HTTPS-only Instagram/Facebook links, strong password enforcement, and duplicate-account protection.
+- `/login` — Email/password authentication with persistent PKCE sessions, inline password-reset request flow, and role-based redirection (`ADMIN` → `/admin/dashboard`, `MEMBER` → `/member`).
+- `/reset-password` — Secure password recovery completion view for Supabase recovery links.
 - `/member` — Member-only confirmation landing displaying strictly the signed-in member's own record.
 - `/admin/dashboard` — Administrator overview with total members, total administrators, total contributions, recent members, and Today's & Upcoming Birthdays.
 - `/admin/members` — Searchable and sortable directory (`Newest registration` or `Alphabetical A–Z`).
@@ -42,6 +43,7 @@ Apply the SQL migrations **in exact order** inside the Supabase **SQL Editor**:
 1. [001_schema_and_tables.sql](./supabase/migrations/001_schema_and_tables.sql) — Relational tables, foreign keys, cascades, indexes, constraints, and ownership triggers.
 2. [002_rls_auth_and_storage.sql](./supabase/migrations/002_rls_auth_and_storage.sql) — `on_auth_user_created` trigger forcing `'MEMBER'`, non-recursive `SECURITY DEFINER` role helpers (`public.is_admin()`), table RLS policies, `register_member`, `set_member_role` (with `FOR UPDATE` last-admin protection), and `get_admin_dashboard_overview`.
 3. [003_storage_and_member_photos.sql](./supabase/migrations/003_storage_and_member_photos.sql) — Tightens `members` update policy to `ADMIN` only, adds `set_initial_member_photo` and `admin_set_member_photo` RPCs, and enforces strict Storage RLS on `member-photos/{member_uuid}/profile.webp` (members can upload once during initial registration into their own member folder and cannot replace/delete afterward; only `ADMIN` users can replace or delete photos).
+4. [004_security_hardening.sql](./supabase/migrations/004_security_hardening.sql) — Revokes default table/function grants from `anon`/`PUBLIC`, closes direct PostgREST `members` photo-path injection and `member_social_links` domain/HTTP bypasses, adds `photo_locked` enforcement, preserves legacy `{auth_user_id}` read compatibility, and adds deadlock-safe advisory locking on role updates.
 
 ---
 
@@ -93,7 +95,7 @@ Copy `.env.example` to `.env` for local usage (`.env` is gitignored — **never*
   ```bash
   npm run verify:supabase
   ```
-- Optional transactional PostgreSQL verification inside Supabase SQL Editor: run [rls_security_verification.sql](./supabase/tests/rls_security_verification.sql).
+- Optional pgTAP automated database security suite inside Supabase SQL Editor: run [pgtap_security_tests.sql](./supabase/tests/pgtap_security_tests.sql) (or [rls_security_verification.sql](./supabase/tests/rls_security_verification.sql) if pgTAP is not enabled).
 
 ---
 
