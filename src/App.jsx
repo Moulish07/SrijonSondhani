@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Analytics } from '@vercel/analytics/react';
 import { Layout } from './components/Layout.jsx';
 import { ProtectedRoute } from './components/ProtectedRoute.jsx';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
@@ -25,6 +26,7 @@ export function App() {
     <BrowserRouter>
       <AuthProvider>
         <Layout>
+          <Analytics />
           <Routes>
             <Route
               path="/"

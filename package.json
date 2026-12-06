@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
+    "@vercel/analytics": "^2.0.1",
     "cookie-parser": "^1.4.7",
     "express": "^5.1.0",
     "lucide-react": "^0.483.0",
