@@ -21,24 +21,38 @@ function mapSupabaseDbError(error, fallbackMessage) {
   if (code === '42501' || /privileges|permission|rls|row-level/i.test(raw)) {
     return createSafeError('You do not have permission for this action.', 403);
   }
-  if (code === '23505' || /already registered|duplicate/i.test(raw)) {
+  if (/last administrator/i.test(raw)) {
     return createSafeError(
-      'This account already has a registered member profile.',
+      'Cannot remove the last administrator account.',
       409
     );
   }
-  if (code === 'P0001' || /last administrator/i.test(raw)) {
+  if (/cannot delete category|assigned to it/i.test(raw)) {
+    return createSafeError(raw, 409);
+  }
+  if (/category with this name already exists/i.test(raw)) {
+    return createSafeError('A category with this name already exists.', 409);
+  }
+  if (code === '23505' || /already registered|duplicate/i.test(raw)) {
     return createSafeError(
-      'Cannot remove the last administrator account.',
+      'A duplicate record already exists.',
+      409
+    );
+  }
+  if (code === '23503') {
+    return createSafeError(
+      'This category is assigned to one or more members and cannot be deleted yet.',
       409
     );
   }
   if (code === 'P0002' || /not found/i.test(raw)) {
     return createSafeError('Requested record was not found.', 404);
   }
-  if (code === '22023' || /Invalid|must be/i.test(raw)) {
+  if (code === '22023' || /Invalid|must be|Inactive/i.test(raw)) {
     return createSafeError(
-      /Instagram|Facebook|Full name|date of birth|photo/i.test(raw)
+      /Category|Inactive|Instagram|Facebook|Full name|date of birth|photo/i.test(
+        raw
+      )
         ? raw
         : fallbackMessage,
       400
@@ -109,6 +123,22 @@ export function createSupabaseAdapter() {
     });
   }
 
+  async function buildSignedPhotoMap(paths) {
+    const uniquePaths = Array.from(new Set(paths.filter(Boolean)));
+    const signedMap = new Map();
+    if (uniquePaths.length === 0) return signedMap;
+
+    const { data: signedUrls } = await supabase.storage
+      .from(BUCKET)
+      .createSignedUrls(uniquePaths, SIGNED_URL_TTL_SECONDS);
+    for (const item of signedUrls || []) {
+      if (item.path && item.signedUrl) {
+        signedMap.set(item.path, item.signedUrl);
+      }
+    }
+    return signedMap;
+  }
+
   async function buildSessionState() {
     if (!supabase) {
       return { user: null, hasRegisteredProfile: false, memberId: null };
@@ -122,7 +152,6 @@ export function createSupabaseAdapter() {
       lastAuthUrlError = hints.errorMessage;
     }
 
-    // Wait for GoTrue URL PKCE/hash initialization or token_hash recovery before reading user
     if (hints.tokenHash && hints.otpType) {
       const { error: otpErr } = await supabase.auth.verifyOtp({
         token_hash: hints.tokenHash,
@@ -204,6 +233,10 @@ export function createSupabaseAdapter() {
         .select('id, platform, url')
         .eq('member_id', member.id)
         .order('sort_order', { ascending: true }),
+      supabase
+        .from('member_categories')
+        .select('category_id, categories(id, name, is_active)')
+        .eq('member_id', member.id),
     ];
 
     if (includeAdminCount) {
@@ -219,6 +252,7 @@ export function createSupabaseAdapter() {
       { data: roleRow },
       { data: contributions },
       { data: socialLinks },
+      { data: memberCatRows },
       adminCountResult,
     ] = await Promise.all(queries);
 
@@ -230,6 +264,21 @@ export function createSupabaseAdapter() {
       photoUrl = signed?.signedUrl ?? null;
     }
 
+    const categories = (memberCatRows || [])
+      .map((row) => {
+        const cat = Array.isArray(row.categories)
+          ? row.categories[0]
+          : row.categories;
+        if (!cat) return null;
+        return {
+          id: cat.id,
+          name: cat.name,
+          isActive: Boolean(cat.is_active),
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
     const links = socialLinks || [];
     return {
       id: member.id,
@@ -240,6 +289,7 @@ export function createSupabaseAdapter() {
       role: roleRow?.role || 'MEMBER',
       totalAdmins: adminCountResult?.count ?? null,
       createdAt: member.created_at,
+      categories,
       contributions: (contributions || []).map((c) => ({
         id: c.id,
         content: c.contribution,
@@ -261,6 +311,10 @@ export function createSupabaseAdapter() {
     if (payload.captchaToken) formData.append('captchaToken', payload.captchaToken);
     formData.append('fullName', payload.fullName);
     formData.append('dateOfBirth', payload.dateOfBirth);
+    formData.append(
+      'categoryIds',
+      JSON.stringify(payload.categoryIds || [])
+    );
     formData.append(
       'contributions',
       JSON.stringify(payload.contributions || [])
@@ -339,7 +393,6 @@ export function createSupabaseAdapter() {
       const {
         data: { subscription },
       } = supabase.auth.onAuthStateChange((event) => {
-        // Defer outside GoTrue's synchronous auth lock to prevent deadlocks
         setTimeout(async () => {
           const next = await buildSessionState();
           stripSensitiveUrlTokens();
@@ -439,7 +492,6 @@ export function createSupabaseAdapter() {
           );
         }
       }
-      // Return generic confirmation for anti-enumeration when transport succeeded
       return { ok: true };
     },
 
@@ -456,6 +508,24 @@ export function createSupabaseAdapter() {
       recoveryEventObserved = false;
       lastAuthUrlError = '';
       return buildSessionState();
+    },
+
+    async getActiveCategories() {
+      const { data, error } = await supabase
+        .from('categories')
+        .select('id, name, is_active')
+        .eq('is_active', true)
+        .order('name', { ascending: true });
+
+      if (error) {
+        throw mapSupabaseDbError(error, 'Unable to load categories.');
+      }
+
+      return (data || []).map((c) => ({
+        id: c.id,
+        name: c.name,
+        isActive: Boolean(c.is_active),
+      }));
     },
 
     async registerMember(payload) {
@@ -524,6 +594,7 @@ export function createSupabaseAdapter() {
           p_contributions: payload.contributions || [],
           p_instagram_links: payload.instagramLinks || [],
           p_facebook_links: payload.facebookLinks || [],
+          p_category_ids: payload.categoryIds || [],
         }
       );
 
@@ -609,25 +680,21 @@ export function createSupabaseAdapter() {
       }
 
       const rawMembers = Array.isArray(data?.members) ? data.members : [];
-      const paths = rawMembers.map((m) => m.profile_photo_url).filter(Boolean);
-      const signedMap = new Map();
-
-      if (paths.length > 0) {
-        const { data: signedUrls } = await supabase.storage
-          .from(BUCKET)
-          .createSignedUrls(paths, SIGNED_URL_TTL_SECONDS);
-        for (const item of signedUrls || []) {
-          if (item.path && item.signedUrl) {
-            signedMap.set(item.path, item.signedUrl);
-          }
-        }
-      }
+      const signedMap = await buildSignedPhotoMap(
+        rawMembers.map((m) => m.profile_photo_url)
+      );
 
       return {
         totalMembers: data?.totalMembers ?? 0,
         totalAdmins: data?.totalAdmins ?? 0,
         totalContributions:
           data?.totalContributions ?? contributionsCount ?? 0,
+        totalCategories:
+          data?.totalCategories ??
+          (Array.isArray(data?.categories)
+            ? data.categories.filter((c) => c.isActive).length
+            : 0),
+        categories: Array.isArray(data?.categories) ? data.categories : [],
         members: rawMembers.map((m) => ({
           id: m.id,
           userId: m.auth_user_id,
@@ -638,6 +705,89 @@ export function createSupabaseAdapter() {
             : null,
           role: m.role,
           createdAt: m.created_at,
+          categories: Array.isArray(m.categories) ? m.categories : [],
+        })),
+      };
+    },
+
+    async getAdminCategories() {
+      const { data, error } = await supabase.rpc(
+        'admin_get_categories_with_counts'
+      );
+      if (error) {
+        throw mapSupabaseDbError(error, 'Unable to load categories.');
+      }
+      return Array.isArray(data) ? data : [];
+    },
+
+    async createCategory(name) {
+      const { data, error } = await supabase.rpc('admin_create_category', {
+        p_name: name,
+      });
+      if (error) {
+        throw mapSupabaseDbError(error, 'Unable to create category.');
+      }
+      return data;
+    },
+
+    async updateCategory(categoryId, updates) {
+      if (!isValidUuid(categoryId)) {
+        throw createSafeError('Invalid category identifier.', 400);
+      }
+      const { data, error } = await supabase.rpc('admin_update_category', {
+        p_category_id: categoryId,
+        p_name: updates?.name ?? null,
+        p_is_active:
+          typeof updates?.isActive === 'boolean' ? updates.isActive : null,
+      });
+      if (error) {
+        throw mapSupabaseDbError(error, 'Unable to update category.');
+      }
+      return data;
+    },
+
+    async deleteCategory(categoryId) {
+      if (!isValidUuid(categoryId)) {
+        throw createSafeError('Invalid category identifier.', 400);
+      }
+      const { error } = await supabase.rpc('admin_delete_category', {
+        p_category_id: categoryId,
+      });
+      if (error) {
+        throw mapSupabaseDbError(error, 'Unable to delete category.');
+      }
+      return { ok: true };
+    },
+
+    async getCategoryMembers(categoryId) {
+      if (!isValidUuid(categoryId)) {
+        throw createSafeError('Invalid category identifier.', 400);
+      }
+      const { data, error } = await supabase.rpc('admin_get_category_members', {
+        p_category_id: categoryId,
+      });
+      if (error) {
+        throw mapSupabaseDbError(error, 'Unable to load category members.');
+      }
+
+      const rawMembers = Array.isArray(data?.members) ? data.members : [];
+      const signedMap = await buildSignedPhotoMap(
+        rawMembers.map((m) => m.profile_photo_url)
+      );
+
+      return {
+        category: data?.category,
+        members: rawMembers.map((m) => ({
+          id: m.id,
+          userId: m.auth_user_id,
+          fullName: m.full_name,
+          dateOfBirth: m.date_of_birth,
+          photoUrl: m.profile_photo_url
+            ? signedMap.get(m.profile_photo_url) || null
+            : null,
+          role: m.role,
+          createdAt: m.created_at,
+          categories: Array.isArray(m.categories) ? m.categories : [],
         })),
       };
     },
@@ -659,6 +809,83 @@ export function createSupabaseAdapter() {
         throw createSafeError('Member not found.', 404);
       }
       return profile;
+    },
+
+    async updateMemberProfile(memberId, payload) {
+      if (!isValidUuid(memberId)) {
+        throw createSafeError('Invalid member identifier.', 400);
+      }
+
+      const { error } = await supabase.rpc('admin_update_member_profile', {
+        p_member_id: memberId,
+        p_full_name: payload.fullName,
+        p_date_of_birth: payload.dateOfBirth,
+        p_category_ids: payload.categoryIds || [],
+        p_instagram_links: payload.instagramLinks || [],
+        p_facebook_links: payload.facebookLinks || [],
+        p_contributions: Array.isArray(payload.contributions)
+          ? payload.contributions
+          : null,
+      });
+
+      if (error) {
+        throw mapSupabaseDbError(error, 'Unable to update member details.');
+      }
+
+      return this.getMemberProfile(memberId);
+    },
+
+    async deleteMember(memberId) {
+      if (!isValidUuid(memberId)) {
+        throw createSafeError('Invalid member identifier.', 400);
+      }
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session?.access_token) {
+        throw createSafeError('Authentication required.', 401);
+      }
+
+      let res;
+      try {
+        res = await fetch(`${supabaseUrl}/functions/v1/delete-member`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: supabasePublicKey,
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ memberId }),
+        });
+      } catch {
+        throw createSafeError(
+          'Member removal Edge Function (delete-member) is unreachable. Ensure it is deployed on Supabase.',
+          503
+        );
+      }
+
+      if (res.status === 404) {
+        const body = await res.json().catch(() => null);
+        if (!body?.error) {
+          throw createSafeError(
+            'Member removal Edge Function (delete-member) is not deployed on Supabase yet.',
+            501
+          );
+        }
+        throw createSafeError(body.error, 404);
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw createSafeError(
+          data.error || 'Unable to remove member.',
+          res.status
+        );
+      }
+
+      return data;
     },
 
     async setMemberRole(targetUserId, role) {

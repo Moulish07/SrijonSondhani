@@ -388,4 +388,282 @@ describe('Srijon Sondhani Security, Auth & Hardening Integration', () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers['retry-after']).toBeDefined();
   });
+
+  it('supports admin-managed categories, dynamic member categorization, full member edits, and cascading member removal with strict authorization', async () => {
+    const adminAgent = request.agent(app);
+    const adminLogin = await adminAgent
+      .post('/api/auth/login')
+      .send({ email: adminEmail, password: adminPassword });
+    expect(adminLogin.status).toBe(200);
+
+    // 1. Public active categories endpoint returns seeded categories
+    const initialPublicCats = await request(app).get('/api/categories');
+    expect(initialPublicCats.status).toBe(200);
+    expect(Array.isArray(initialPublicCats.body)).toBe(true);
+    expect(initialPublicCats.body.some((c) => c.name === 'Poetry')).toBe(true);
+
+    const poetryCat = initialPublicCats.body.find((c) => c.name === 'Poetry');
+    const singingCat = initialPublicCats.body.find((c) => c.name === 'Singing');
+    expect(poetryCat).toBeDefined();
+    expect(singingCat).toBeDefined();
+
+    // 2. Unauthenticated callers cannot access admin category or member management endpoints
+    expect((await request(app).get('/api/admin/categories')).status).toBe(401);
+    expect(
+      (
+        await request(app)
+          .post('/api/admin/categories')
+          .send({ name: 'Unauthorized Cat' })
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await request(app)
+          .patch(`/api/admin/categories/${poetryCat.id}`)
+          .send({ name: 'Hack' })
+      ).status
+    ).toBe(401);
+    expect(
+      (await request(app).delete(`/api/admin/categories/${poetryCat.id}`)).status
+    ).toBe(401);
+
+    // 3. Admin creates, deduplicates, renames, and toggles categories
+    const createRes = await adminAgent
+      .post('/api/admin/categories')
+      .send({ name: '  Spoken   Word  ' });
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.name).toBe('Spoken Word');
+    const spokenCatId = createRes.body.id;
+
+    // Case-insensitive + extra whitespace duplicate blocked
+    const dupCatRes = await adminAgent
+      .post('/api/admin/categories')
+      .send({ name: 'spoken   word' });
+    expect(dupCatRes.status).toBe(409);
+
+    // Rename category
+    const renameRes = await adminAgent
+      .patch(`/api/admin/categories/${spokenCatId}`)
+      .send({ name: 'Spoken Word & Slam' });
+    expect(renameRes.status).toBe(200);
+    expect(renameRes.body.name).toBe('Spoken Word & Slam');
+
+    // Create another category that will be kept inactive for registration tests
+    const inactiveCreateRes = await adminAgent
+      .post('/api/admin/categories')
+      .send({ name: 'Dormant Category' });
+    expect(inactiveCreateRes.status).toBe(201);
+    const dormantCatId = inactiveCreateRes.body.id;
+    const deactivateDormantRes = await adminAgent
+      .patch(`/api/admin/categories/${dormantCatId}`)
+      .send({ isActive: false });
+    expect(deactivateDormantRes.status).toBe(200);
+    expect(deactivateDormantRes.body.isActive).toBe(false);
+
+    // Public list must NOT include inactive categories
+    const publicCatsAfter = await request(app).get('/api/categories');
+    expect(publicCatsAfter.body.some((c) => c.id === dormantCatId)).toBe(false);
+    expect(
+      publicCatsAfter.body.some((c) => c.name === 'Spoken Word & Slam')
+    ).toBe(true);
+
+    // 4. Reject registration using an inactive category
+    const badCatRegRes = await request(app)
+      .post('/api/register')
+      .field('email', 'inactive.cat@example.com')
+      .field('password', 'StrongPass!999')
+      .field('fullName', 'Inactive Tester')
+      .field('dateOfBirth', '1996-02-14')
+      .field('categoryIds', JSON.stringify([dormantCatId]));
+    expect(badCatRegRes.status).toBe(400);
+
+    // 5. Register Kiran Roy with active categories & photo -> automatic categorization
+    const kiranAgent = request.agent(app);
+    const kiranEmail = 'kiran.roy@example.com';
+    const kiranPassword = 'KiranStrong!2026';
+    const kiranRegRes = await kiranAgent
+      .post('/api/register')
+      .field('email', kiranEmail)
+      .field('password', kiranPassword)
+      .field('fullName', 'Kiran Roy')
+      .field('dateOfBirth', '1997-04-21')
+      .field('categoryIds', JSON.stringify([poetryCat.id, spokenCatId]))
+      .field(
+        'instagramLinks',
+        JSON.stringify(['https://instagram.com/kiran.srijon'])
+      )
+      .attach('photo', FAKE_JPEG_BUFFER, {
+        filename: 'kiran.jpg',
+        contentType: 'image/jpeg',
+      });
+    expect(kiranRegRes.status).toBe(201);
+    const kiranMemberId = kiranRegRes.body.memberId;
+
+    // Kiran sees their selected categories on /api/members/me
+    const kiranMe = await kiranAgent.get('/api/members/me');
+    expect(kiranMe.status).toBe(200);
+    expect(kiranMe.body.categories.map((c) => c.id)).toEqual(
+      expect.arrayContaining([poetryCat.id, spokenCatId])
+    );
+
+    // Normal MEMBER cannot manage categories, inspect category member lists, edit profiles, or remove members
+    expect((await kiranAgent.get('/api/admin/categories')).status).toBe(403);
+    expect(
+      (
+        await kiranAgent
+          .post('/api/admin/categories')
+          .send({ name: 'Member Hack Category' })
+      ).status
+    ).toBe(403);
+    expect(
+      (await kiranAgent.get(`/api/admin/categories/${poetryCat.id}/members`))
+        .status
+    ).toBe(403);
+    expect(
+      (
+        await kiranAgent
+          .patch(`/api/admin/members/${kiranMemberId}`)
+          .send({
+            fullName: 'Self Edit Blocked',
+            dateOfBirth: '1997-04-21',
+            categoryIds: [singingCat.id],
+          })
+      ).status
+    ).toBe(403);
+    expect(
+      (await kiranAgent.delete(`/api/admin/members/${kiranMemberId}`)).status
+    ).toBe(403);
+
+    // 6. Deactivating an in-use category preserves member associations and blocks accidental deletion
+    const deactivateSpokenRes = await adminAgent
+      .patch(`/api/admin/categories/${spokenCatId}`)
+      .send({ isActive: false });
+    expect(deactivateSpokenRes.status).toBe(200);
+    expect(deactivateSpokenRes.body.memberCount).toBe(1);
+
+    const catMembersRes = await adminAgent.get(
+      `/api/admin/categories/${spokenCatId}/members`
+    );
+    expect(catMembersRes.status).toBe(200);
+    expect(catMembersRes.body.members).toHaveLength(1);
+    expect(catMembersRes.body.members[0].id).toBe(kiranMemberId);
+    expect(
+      catMembersRes.body.members[0].categories.some((c) => c.id === poetryCat.id)
+    ).toBe(true);
+
+    // Deleting an assigned category is rejected cleanly
+    const inUseDeleteRes = await adminAgent.delete(
+      `/api/admin/categories/${spokenCatId}`
+    );
+    expect(inUseDeleteRes.status).toBe(409);
+    expect(inUseDeleteRes.body.error).toMatch(/assigned|reassign/i);
+
+    // 7. Admin completes full member edit: can preserve already-assigned inactive category,
+    // rejects newly selecting an unassigned inactive category, and updates all fields
+    const rejectUnassignedInactiveEdit = await adminAgent
+      .patch(`/api/admin/members/${kiranMemberId}`)
+      .send({
+        fullName: 'Kiran Roy Updated',
+        dateOfBirth: '1997-04-22',
+        categoryIds: [poetryCat.id, dormantCatId],
+        instagramLinks: ['https://instagram.com/kiran.updated'],
+        facebookLinks: ['https://facebook.com/kiran.updated'],
+      });
+    expect(rejectUnassignedInactiveEdit.status).toBe(400);
+
+    const preserveAssignedInactiveEdit = await adminAgent
+      .patch(`/api/admin/members/${kiranMemberId}`)
+      .send({
+        fullName: 'Kiran Roy Updated',
+        dateOfBirth: '1997-04-22',
+        categoryIds: [spokenCatId, singingCat.id],
+        instagramLinks: ['https://instagram.com/kiran.updated'],
+        facebookLinks: ['https://facebook.com/kiran.updated'],
+      });
+    expect(preserveAssignedInactiveEdit.status).toBe(200);
+    expect(preserveAssignedInactiveEdit.body.fullName).toBe('Kiran Roy Updated');
+    expect(preserveAssignedInactiveEdit.body.dateOfBirth).toBe('1997-04-22');
+    expect(
+      preserveAssignedInactiveEdit.body.categories.map((c) => c.id)
+    ).toEqual(expect.arrayContaining([spokenCatId, singingCat.id]));
+    expect(preserveAssignedInactiveEdit.body.instagramLinks[0].url).toBe(
+      'https://instagram.com/kiran.updated'
+    );
+    expect(preserveAssignedInactiveEdit.body.facebookLinks[0].url).toBe(
+      'https://facebook.com/kiran.updated'
+    );
+
+    // Reassign away from spokenCatId so it becomes unused and can be deleted cleanly
+    const reassignRes = await adminAgent
+      .patch(`/api/admin/members/${kiranMemberId}`)
+      .send({
+        fullName: 'Kiran Roy Final',
+        dateOfBirth: '1997-04-22',
+        categoryIds: [singingCat.id],
+        instagramLinks: ['https://instagram.com/kiran.final'],
+        facebookLinks: [],
+      });
+    expect(reassignRes.status).toBe(200);
+
+    const nowUnusedDelete = await adminAgent.delete(
+      `/api/admin/categories/${spokenCatId}`
+    );
+    expect(nowUnusedDelete.status).toBe(200);
+    expect((await adminAgent.delete(`/api/admin/categories/${dormantCatId}`)).status).toBe(200);
+
+    // 8. Admin cannot self-delete; removing Kiran cascades all profile records, photo, and login
+    const secondAdminAgent = request.agent(app);
+    const secondAdminReg = await secondAdminAgent
+      .post('/api/register')
+      .field('email', 'temp.admin@example.com')
+      .field('password', 'SecondAdmin!2026')
+      .field('fullName', 'Temporary Admin')
+      .field('dateOfBirth', '1991-01-15')
+      .field('categoryIds', JSON.stringify([poetryCat.id]));
+    expect(secondAdminReg.status).toBe(201);
+    const tempAdminMemberId = secondAdminReg.body.memberId;
+
+    const promoteTemp = await adminAgent
+      .patch(`/api/admin/users/${secondAdminReg.body.user.id}/role`)
+      .send({ role: 'ADMIN' });
+    expect(promoteTemp.status).toBe(200);
+
+    const tempSelfDelete = await secondAdminAgent.delete(
+      `/api/admin/members/${tempAdminMemberId}`
+    );
+    expect(tempSelfDelete.status).toBe(403);
+    expect(tempSelfDelete.body.error).toMatch(/own account/i);
+
+    // Remove Temporary Admin cleanly by founder admin
+    expect(
+      (await adminAgent.delete(`/api/admin/members/${tempAdminMemberId}`)).status
+    ).toBe(200);
+
+    // Remove Kiran Roy permanently and verify cascading deletion
+    const removeKiran = await adminAgent.delete(
+      `/api/admin/members/${kiranMemberId}`
+    );
+    expect(removeKiran.status).toBe(200);
+    expect(removeKiran.body.deletedMemberId).toBe(kiranMemberId);
+
+    // Kiran's profile, photo, category membership, and login account must all be gone
+    expect(
+      (await adminAgent.get(`/api/admin/members/${kiranMemberId}`)).status
+    ).toBe(404);
+    expect(
+      (await adminAgent.get(`/api/members/${kiranMemberId}/photo`)).status
+    ).toBe(404);
+
+    const singingMembersAfter = await adminAgent.get(
+      `/api/admin/categories/${singingCat.id}/members`
+    );
+    expect(
+      singingMembersAfter.body.members.some((m) => m.id === kiranMemberId)
+    ).toBe(false);
+
+    const kiranRelogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: kiranEmail, password: kiranPassword });
+    expect(kiranRelogin.status).toBe(401);
+  });
 });

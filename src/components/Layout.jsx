@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
   Cake,
+  FolderKanban,
   LayoutDashboard,
   LogIn,
   LogOut,
   Menu,
+  SlidersHorizontal,
   UserCheck,
   UserPlus,
   Users,
@@ -22,6 +24,10 @@ export function Layout({ children }) {
   const isMembersActive =
     location.pathname === '/admin/members' ||
     location.pathname.startsWith('/admin/members/');
+
+  const isCategoriesActive =
+    location.pathname === '/admin/categories' ||
+    location.pathname.startsWith('/admin/categories/');
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -174,6 +180,24 @@ export function Layout({ children }) {
                 >
                   <Users size={16} />
                   All Members
+                </NavLink>
+
+                <NavLink
+                  to="/admin/categories"
+                  className={`mobile-nav-item ${isCategoriesActive ? 'is-active' : ''}`}
+                >
+                  <FolderKanban size={16} />
+                  Member Categories
+                </NavLink>
+
+                <NavLink
+                  to="/admin/manage-categories"
+                  className={({ isActive }) =>
+                    `mobile-nav-item ${isActive ? 'is-active' : ''}`
+                  }
+                >
+                  <SlidersHorizontal size={16} />
+                  Manage Categories
                 </NavLink>
 
                 <NavLink

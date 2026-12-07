@@ -7,6 +7,8 @@ import multer from 'multer';
 import {
   MAX_IMAGE_BYTES,
   isValidUuid,
+  validateCategoryName,
+  validateMemberEditPayload,
   validatePasswordStrength,
   validateRegistrationPayload,
 } from '../shared/validation.js';
@@ -192,6 +194,52 @@ export function createApp(options = {}) {
   const insertSocialLink = db.prepare(
     'INSERT INTO member_social_links (id, member_id, platform, url, sort_order) VALUES (?, ?, ?, ?, ?)'
   );
+  const insertMemberCategory = db.prepare(
+    'INSERT OR IGNORE INTO member_categories (id, member_id, category_id) VALUES (?, ?, ?)'
+  );
+
+  function loadCategoriesForMember(memberId) {
+    return db
+      .prepare(
+        `SELECT c.id, c.name, c.is_active AS isActive
+         FROM member_categories mc
+         JOIN categories c ON c.id = mc.category_id
+         WHERE mc.member_id = ?
+         ORDER BY lower(c.name) ASC`
+      )
+      .all(memberId)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        isActive: Boolean(c.isActive),
+      }));
+  }
+
+  function loadAllCategoriesWithCounts() {
+    return db
+      .prepare(
+        `SELECT
+          c.id,
+          c.name,
+          c.is_active AS isActive,
+          c.created_at AS createdAt,
+          c.updated_at AS updatedAt,
+          COUNT(mc.member_id) AS memberCount
+         FROM categories c
+         LEFT JOIN member_categories mc ON mc.category_id = c.id
+         GROUP BY c.id
+         ORDER BY c.is_active DESC, lower(c.name) ASC`
+      )
+      .all()
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        isActive: Boolean(row.isActive),
+        memberCount: Number(row.memberCount),
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      }));
+  }
 
   function loadMemberProfilePayload(memberId) {
     const member = db
@@ -231,6 +279,8 @@ export function createApp(options = {}) {
       )
       .all(member.id);
 
+    const categories = loadCategoriesForMember(member.id);
+
     return {
       id: member.id,
       userId: member.userId,
@@ -241,6 +291,7 @@ export function createApp(options = {}) {
         : null,
       role: member.role,
       createdAt: member.createdAt,
+      categories,
       contributions: contributions.map((c) => ({
         id: c.id,
         content: c.contribution,
@@ -257,6 +308,26 @@ export function createApp(options = {}) {
   // Healthcheck
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Public Active Categories (for Registration Form)
+  app.get('/api/categories', (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT id, name, is_active AS isActive
+         FROM categories
+         WHERE is_active = 1
+         ORDER BY lower(name) ASC`
+      )
+      .all();
+
+    return res.json(
+      rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        isActive: Boolean(r.isActive),
+      }))
+    );
   });
 
   // Session inspection (returns only the caller's own session metadata)
@@ -403,6 +474,7 @@ export function createApp(options = {}) {
       website: req.body?.website,
       fullName: req.body?.fullName,
       dateOfBirth: req.body?.dateOfBirth,
+      categoryIds: parseStringArrayField(req.body?.categoryIds),
       contributions: parseStringArrayField(req.body?.contributions),
       instagramLinks: parseStringArrayField(req.body?.instagramLinks),
       facebookLinks: parseStringArrayField(req.body?.facebookLinks),
@@ -434,6 +506,26 @@ export function createApp(options = {}) {
     }
 
     const { sanitized } = validation;
+
+    // Validate all selected category IDs exist and are active
+    if (sanitized.categoryIds.length > 0) {
+      const placeholders = sanitized.categoryIds.map(() => '?').join(', ');
+      const activeCats = db
+        .prepare(
+          `SELECT id FROM categories WHERE is_active = 1 AND id IN (${placeholders})`
+        )
+        .all(...sanitized.categoryIds);
+
+      if (activeCats.length !== sanitized.categoryIds.length) {
+        return res.status(400).json({
+          error: 'One or more selected categories are invalid or inactive.',
+          fieldErrors: {
+            categoryIds:
+              'One or more selected categories are invalid or inactive.',
+          },
+        });
+      }
+    }
 
     if (!isExistingSession) {
       const existingEmail = getUserWithRoleByEmail.get(sanitized.email);
@@ -482,6 +574,10 @@ export function createApp(options = {}) {
           sanitized.dateOfBirth,
           savedPhotoPath
         );
+
+        sanitized.categoryIds.forEach((catId) => {
+          insertMemberCategory.run(crypto.randomUUID(), memberId, catId);
+        });
 
         sanitized.contributions.forEach((text, idx) => {
           insertContribution.run(crypto.randomUUID(), memberId, text, idx);
@@ -578,6 +674,205 @@ export function createApp(options = {}) {
     res.setHeader('Cache-Control', 'private, no-store');
     return res.sendFile(filePath);
   });
+
+  // ------------------------------------------------------------------------
+  // Admin Category Management Endpoints (Strictly ADMIN-only)
+  // ------------------------------------------------------------------------
+
+  app.get('/api/admin/categories', requireAuth, requireAdmin, (_req, res) => {
+    return res.json(loadAllCategoriesWithCounts());
+  });
+
+  app.post('/api/admin/categories', requireAuth, requireAdmin, (req, res) => {
+    const check = validateCategoryName(req.body?.name);
+    if (!check.valid) {
+      return res.status(400).json({ error: check.error });
+    }
+
+    const dup = db
+      .prepare('SELECT id FROM categories WHERE lower(trim(name)) = lower(?)')
+      .get(check.normalized);
+    if (dup) {
+      return res
+        .status(409)
+        .json({ error: 'A category with this name already exists.' });
+    }
+
+    const id = crypto.randomUUID();
+    const ts = new Date().toISOString();
+    db.prepare(
+      'INSERT INTO categories (id, name, is_active, created_at, updated_at) VALUES (?, ?, 1, ?, ?)'
+    ).run(id, check.normalized, ts, ts);
+
+    return res.status(201).json({
+      id,
+      name: check.normalized,
+      isActive: true,
+      memberCount: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  app.patch(
+    '/api/admin/categories/:id',
+    requireAuth,
+    requireAdmin,
+    (req, res) => {
+      if (!isValidUuid(req.params.id)) {
+        return res.status(400).json({ error: 'Invalid category identifier.' });
+      }
+
+      const existing = db
+        .prepare(
+          'SELECT id, name, is_active AS isActive, created_at AS createdAt FROM categories WHERE id = ?'
+        )
+        .get(req.params.id);
+      if (!existing) {
+        return res.status(404).json({ error: 'Category not found.' });
+      }
+
+      let nextName = existing.name;
+      if (req.body?.name !== undefined) {
+        const check = validateCategoryName(req.body.name);
+        if (!check.valid) {
+          return res.status(400).json({ error: check.error });
+        }
+        const dup = db
+          .prepare(
+            'SELECT id FROM categories WHERE id <> ? AND lower(trim(name)) = lower(?)'
+          )
+          .get(existing.id, check.normalized);
+        if (dup) {
+          return res
+            .status(409)
+            .json({ error: 'A category with this name already exists.' });
+        }
+        nextName = check.normalized;
+      }
+
+      const nextActive =
+        typeof req.body?.isActive === 'boolean'
+          ? req.body.isActive
+            ? 1
+            : 0
+          : existing.isActive;
+      const updatedAt = new Date().toISOString();
+
+      db.prepare(
+        'UPDATE categories SET name = ?, is_active = ?, updated_at = ? WHERE id = ?'
+      ).run(nextName, nextActive, updatedAt, existing.id);
+
+      const countRow = db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM member_categories WHERE category_id = ?'
+        )
+        .get(existing.id);
+
+      return res.json({
+        id: existing.id,
+        name: nextName,
+        isActive: Boolean(nextActive),
+        memberCount: Number(countRow.count),
+        createdAt: existing.createdAt,
+        updatedAt,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/categories/:id',
+    requireAuth,
+    requireAdmin,
+    (req, res) => {
+      if (!isValidUuid(req.params.id)) {
+        return res.status(400).json({ error: 'Invalid category identifier.' });
+      }
+
+      const existing = db
+        .prepare('SELECT id, name FROM categories WHERE id = ?')
+        .get(req.params.id);
+      if (!existing) {
+        return res.status(404).json({ error: 'Category not found.' });
+      }
+
+      const countRow = db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM member_categories WHERE category_id = ?'
+        )
+        .get(existing.id);
+      const count = Number(countRow.count);
+      if (count > 0) {
+        return res.status(409).json({
+          error: `Cannot delete category "${existing.name}" because ${count} member(s) are assigned to it. Reassign or remove those member selections first.`,
+        });
+      }
+
+      db.prepare('DELETE FROM categories WHERE id = ?').run(existing.id);
+      return res.json({ ok: true });
+    }
+  );
+
+  app.get(
+    '/api/admin/categories/:id/members',
+    requireAuth,
+    requireAdmin,
+    (req, res) => {
+      if (!isValidUuid(req.params.id)) {
+        return res.status(400).json({ error: 'Invalid category identifier.' });
+      }
+
+      const category = db
+        .prepare(
+          'SELECT id, name, is_active AS isActive FROM categories WHERE id = ?'
+        )
+        .get(req.params.id);
+      if (!category) {
+        return res.status(404).json({ error: 'Category not found.' });
+      }
+
+      const rows = db
+        .prepare(
+          `SELECT
+            m.id,
+            m.auth_user_id AS userId,
+            m.full_name AS fullName,
+            m.date_of_birth AS dateOfBirth,
+            m.profile_photo_url AS profilePhotoUrl,
+            m.created_at AS createdAt,
+            m.updated_at AS updatedAt,
+            COALESCE(ur.role, 'MEMBER') AS role
+           FROM member_categories mc
+           JOIN members m ON m.id = mc.member_id
+           LEFT JOIN user_roles ur ON ur.user_id = m.auth_user_id
+           WHERE mc.category_id = ?
+           ORDER BY lower(m.full_name) ASC, m.created_at DESC`
+        )
+        .all(category.id);
+
+      const members = rows.map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        fullName: row.fullName,
+        dateOfBirth: row.dateOfBirth,
+        photoUrl: row.profilePhotoUrl
+          ? `/api/members/${row.id}/photo?v=${encodeURIComponent(row.updatedAt || row.createdAt || '')}`
+          : null,
+        role: row.role,
+        createdAt: row.createdAt,
+        categories: loadCategoriesForMember(row.id),
+      }));
+
+      return res.json({
+        category: {
+          id: category.id,
+          name: category.name,
+          isActive: Boolean(category.isActive),
+        },
+        members,
+      });
+    }
+  );
 
   // Admin-Only Member Photo Replacement (with backup/restore on failure)
   app.patch(
@@ -676,7 +971,7 @@ export function createApp(options = {}) {
     }
   );
 
-  // Admin Overview (Members list, counts, contributions count)
+  // Admin Overview (Members list, counts, contributions count, categories)
   app.get('/api/admin/overview', requireAuth, requireAdmin, (_req, res) => {
     const totalMembersRow = db
       .prepare('SELECT COUNT(*) AS count FROM members')
@@ -686,6 +981,9 @@ export function createApp(options = {}) {
       .get();
     const totalContributionsRow = db
       .prepare('SELECT COUNT(*) AS count FROM member_contributions')
+      .get();
+    const totalCategoriesRow = db
+      .prepare('SELECT COUNT(*) AS count FROM categories WHERE is_active = 1')
       .get();
 
     const rows = db
@@ -715,13 +1013,16 @@ export function createApp(options = {}) {
         : null,
       role: row.role,
       createdAt: row.createdAt,
+      categories: loadCategoriesForMember(row.id),
     }));
 
     return res.json({
       totalMembers: Number(totalMembersRow.count),
       totalAdmins: Number(totalAdminsRow.count),
       totalContributions: Number(totalContributionsRow.count),
+      totalCategories: Number(totalCategoriesRow.count),
       members,
+      categories: loadAllCategoriesWithCounts(),
     });
   });
 
@@ -744,6 +1045,201 @@ export function createApp(options = {}) {
       ...profile,
       totalAdmins: Number(totalAdminsRow.count),
     });
+  });
+
+  // Admin Complete Member Profile Edit
+  app.patch('/api/admin/members/:id', requireAuth, requireAdmin, (req, res) => {
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid member identifier.' });
+    }
+
+    const existingMember = db
+      .prepare('SELECT id FROM members WHERE id = ?')
+      .get(req.params.id);
+    if (!existingMember) {
+      return res.status(404).json({ error: 'Member not found.' });
+    }
+
+    const validation = validateMemberEditPayload({
+      fullName: req.body?.fullName,
+      dateOfBirth: req.body?.dateOfBirth,
+      categoryIds: req.body?.categoryIds ?? [],
+      instagramLinks: req.body?.instagramLinks ?? [],
+      facebookLinks: req.body?.facebookLinks ?? [],
+      contributions: req.body?.contributions,
+    });
+
+    if (!validation.valid) {
+      return res.status(400).json({
+        error: 'Please correct the highlighted fields.',
+        fieldErrors: validation.errors,
+      });
+    }
+
+    const { sanitized } = validation;
+
+    try {
+      runInTransaction(db, () => {
+        const currentAssignedIds = new Set(
+          db
+            .prepare(
+              'SELECT category_id FROM member_categories WHERE member_id = ?'
+            )
+            .all(existingMember.id)
+            .map((r) => r.category_id)
+        );
+
+        for (const catId of sanitized.categoryIds) {
+          const cat = db
+            .prepare('SELECT id, is_active FROM categories WHERE id = ?')
+            .get(catId);
+          if (!cat) {
+            const err = new Error('Selected category does not exist.');
+            err.statusCode = 400;
+            throw err;
+          }
+          if (!cat.is_active && !currentAssignedIds.has(catId)) {
+            const err = new Error('Inactive categories cannot be newly selected.');
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+
+        db.prepare(
+          'UPDATE members SET full_name = ?, date_of_birth = ?, updated_at = ? WHERE id = ?'
+        ).run(
+          sanitized.fullName,
+          sanitized.dateOfBirth,
+          new Date().toISOString(),
+          existingMember.id
+        );
+
+        db.prepare('DELETE FROM member_categories WHERE member_id = ?').run(
+          existingMember.id
+        );
+        for (const catId of sanitized.categoryIds) {
+          insertMemberCategory.run(crypto.randomUUID(), existingMember.id, catId);
+        }
+
+        db.prepare('DELETE FROM member_social_links WHERE member_id = ?').run(
+          existingMember.id
+        );
+        sanitized.instagramLinks.forEach((url, idx) => {
+          insertSocialLink.run(
+            crypto.randomUUID(),
+            existingMember.id,
+            'Instagram',
+            url,
+            idx
+          );
+        });
+        sanitized.facebookLinks.forEach((url, idx) => {
+          insertSocialLink.run(
+            crypto.randomUUID(),
+            existingMember.id,
+            'Facebook',
+            url,
+            idx
+          );
+        });
+
+        if (sanitized.contributions !== null) {
+          db.prepare(
+            'DELETE FROM member_contributions WHERE member_id = ?'
+          ).run(existingMember.id);
+          sanitized.contributions.forEach((text, idx) => {
+            insertContribution.run(
+              crypto.randomUUID(),
+              existingMember.id,
+              text,
+              idx
+            );
+          });
+        }
+      });
+    } catch (err) {
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return res.status(500).json({ error: 'Unable to update member details.' });
+    }
+
+    const updatedProfile = loadMemberProfilePayload(existingMember.id);
+    const totalAdminsRow = db
+      .prepare("SELECT COUNT(*) AS count FROM user_roles WHERE role = 'ADMIN'")
+      .get();
+
+    return res.json({
+      ...updatedProfile,
+      totalAdmins: Number(totalAdminsRow.count),
+    });
+  });
+
+  // Admin-Only Complete Member Removal (with self-delete & last-admin guards)
+  app.delete('/api/admin/members/:id', requireAuth, requireAdmin, (req, res) => {
+    if (!isValidUuid(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid member identifier.' });
+    }
+
+    let removedPhotoPath = null;
+    try {
+      runInTransaction(db, () => {
+        const target = db
+          .prepare(
+            `SELECT m.id, m.auth_user_id AS authUserId, m.profile_photo_url AS photoPath,
+                    COALESCE(ur.role, 'MEMBER') AS role
+             FROM members m
+             LEFT JOIN user_roles ur ON ur.user_id = m.auth_user_id
+             WHERE m.id = ?`
+          )
+          .get(req.params.id);
+
+        if (!target) {
+          const notFound = new Error('Member record not found.');
+          notFound.statusCode = 404;
+          throw notFound;
+        }
+
+        if (target.authUserId === req.user.id) {
+          const selfErr = new Error(
+            'Administrators cannot delete their own account.'
+          );
+          selfErr.statusCode = 403;
+          throw selfErr;
+        }
+
+        if (target.role === 'ADMIN') {
+          const adminCountRow = db
+            .prepare(
+              "SELECT COUNT(*) AS count FROM user_roles WHERE role = 'ADMIN'"
+            )
+            .get();
+          if (Number(adminCountRow.count) <= 1) {
+            const lastAdminErr = new Error(
+              'Cannot delete the last remaining administrator account.'
+            );
+            lastAdminErr.statusCode = 409;
+            throw lastAdminErr;
+          }
+        }
+
+        removedPhotoPath = target.photoPath;
+        // Deleting users row cascades cleanly to user_roles, members, member_categories,
+        // member_social_links, and member_contributions
+        db.prepare('DELETE FROM users WHERE id = ?').run(target.authUserId);
+      });
+    } catch (err) {
+      if (err?.statusCode) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      return res.status(500).json({ error: 'Unable to remove member.' });
+    }
+
+    if (removedPhotoPath) {
+      deleteStoredPhoto(uploadDir, removedPhotoPath);
+    }
+
+    return res.json({ deletedMemberId: req.params.id });
   });
 
   // Admin-Only Role Management with Last-Admin Guard

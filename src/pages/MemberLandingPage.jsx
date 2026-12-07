@@ -127,12 +127,30 @@ export function MemberLandingPage() {
           </div>
 
           <div className="profile-section">
-            <div className="detail-label">Your Contributions</div>
-            {profile.contributions.length === 0 ? (
+            <div className="detail-label">Selected Categories</div>
+            {!profile.categories || profile.categories.length === 0 ? (
               <p className="field-hint" style={{ marginTop: 8 }}>
-                No contributions listed.
+                No categories selected.
               </p>
             ) : (
+              <div className="profile-category-list">
+                {profile.categories.map((cat) => (
+                  <span
+                    key={cat.id}
+                    className={`profile-category-chip ${
+                      !cat.isActive ? 'is-inactive' : ''
+                    }`}
+                  >
+                    <span>{cat.name}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {profile.contributions?.length > 0 && (
+            <div className="profile-section">
+              <div className="detail-label">Legacy Contributions</div>
               <ul className="contribution-items">
                 {profile.contributions.map((item) => (
                   <li key={item.id} className="contribution-item-card">
@@ -140,8 +158,8 @@ export function MemberLandingPage() {
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </div>
+          )}
 
           {(profile.instagramLinks.length > 0 ||
             profile.facebookLinks.length > 0) && (

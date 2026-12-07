@@ -6,7 +6,10 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_CONTRIBUTIONS = 20;
+const MAX_CATEGORIES = 50;
 const MAX_SOCIAL_LINKS = 10;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MIN_PASSWORD_LENGTH = 10;
 const BUCKET = 'member-photos';
 const RATE_WINDOW_MS = 15 * 60 * 1000;
@@ -269,6 +272,13 @@ Deno.serve(async (req) => {
     const password = String(formData.get('password') ?? '');
     const fullName = String(formData.get('fullName') ?? '').trim();
     const dateOfBirth = String(formData.get('dateOfBirth') ?? '').trim();
+    const categoryIds = Array.from(
+      new Set(
+        parseArrayField(formData.get('categoryIds')).filter((id) =>
+          UUID_RE.test(id)
+        )
+      )
+    );
     const contributions = parseArrayField(formData.get('contributions'));
     const rawInstagram = parseArrayField(formData.get('instagramLinks'));
     const rawFacebook = parseArrayField(formData.get('facebookLinks'));
@@ -300,6 +310,30 @@ Deno.serve(async (req) => {
         { error: 'Date of birth must be in the past.' },
         400
       );
+    }
+
+    if (categoryIds.length > MAX_CATEGORIES) {
+      return jsonResponse(
+        req,
+        { error: `Maximum of ${MAX_CATEGORIES} categories allowed.` },
+        400
+      );
+    }
+
+    if (categoryIds.length > 0) {
+      const { data: activeCats, error: catErr } = await adminClient
+        .from('categories')
+        .select('id')
+        .in('id', categoryIds)
+        .eq('is_active', true);
+
+      if (catErr || (activeCats?.length ?? 0) !== categoryIds.length) {
+        return jsonResponse(
+          req,
+          { error: 'One or more selected categories are invalid or inactive.' },
+          400
+        );
+      }
     }
 
     if (contributions.length > MAX_CONTRIBUTIONS) {
@@ -482,6 +516,18 @@ Deno.serve(async (req) => {
           .update({ profile_photo_url: uploadedPhotoPath, photo_locked: true })
           .eq('id', insertedMemberId);
         if (photoPathErr) throw photoPathErr;
+      }
+
+      if (categoryIds.length > 0) {
+        const { error: catLinkErr } = await adminClient
+          .from('member_categories')
+          .insert(
+            categoryIds.map((categoryId) => ({
+              member_id: insertedMemberId,
+              category_id: categoryId,
+            }))
+          );
+        if (catLinkErr) throw catLinkErr;
       }
 
       if (contributions.length > 0) {

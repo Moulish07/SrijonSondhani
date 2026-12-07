@@ -1,4 +1,11 @@
-import { Cake, LayoutDashboard, LogOut, Users } from 'lucide-react';
+import {
+  Cake,
+  FolderKanban,
+  LayoutDashboard,
+  LogOut,
+  SlidersHorizontal,
+  Users,
+} from 'lucide-react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -10,6 +17,10 @@ export function AdminLayout({ children }) {
   const isMembersActive =
     location.pathname === '/admin/members' ||
     location.pathname.startsWith('/admin/members/');
+
+  const isCategoriesActive =
+    location.pathname === '/admin/categories' ||
+    location.pathname.startsWith('/admin/categories/');
 
   async function handleLogout() {
     await signOut();
@@ -37,6 +48,24 @@ export function AdminLayout({ children }) {
           >
             <Users size={16} />
             All Members
+          </NavLink>
+
+          <NavLink
+            to="/admin/categories"
+            className={`admin-nav-link ${isCategoriesActive ? 'is-active' : ''}`}
+          >
+            <FolderKanban size={16} />
+            Member Categories
+          </NavLink>
+
+          <NavLink
+            to="/admin/manage-categories"
+            className={({ isActive }) =>
+              `admin-nav-link ${isActive ? 'is-active' : ''}`
+            }
+          >
+            <SlidersHorizontal size={16} />
+            Manage Categories
           </NavLink>
 
           <NavLink

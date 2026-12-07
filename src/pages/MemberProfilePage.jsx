@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,13 +9,26 @@ import {
   ExternalLink,
   Facebook,
   Instagram,
+  Pencil,
+  Save,
   Trash2,
+  X,
 } from 'lucide-react';
-import { calculateAge, formatDisplayDate } from '../../shared/dates.js';
-import { getSafeSocialHref } from '../../shared/validation.js';
+import {
+  calculateAge,
+  formatDisplayDate,
+  getLocalTodayIso,
+} from '../../shared/dates.js';
+import {
+  getSafeSocialHref,
+  validateMemberEditPayload,
+} from '../../shared/validation.js';
 import { AdminLayout } from '../components/AdminLayout.jsx';
 import { Avatar } from '../components/Avatar.jsx';
+import { CategorySelector } from '../components/CategorySelector.jsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.jsx';
+import { DynamicInputList } from '../components/DynamicInputList.jsx';
+import { RemoveMemberDialog } from '../components/RemoveMemberDialog.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { portalService } from '../services/portalService.js';
 import {
@@ -25,6 +38,7 @@ import {
 
 export function MemberProfilePage() {
   const { id } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, isAdmin, refreshSession } = useAuth();
   const navigate = useNavigate();
 
@@ -32,6 +46,7 @@ export function MemberProfilePage() {
 
   const [member, setMember] = useState(null);
   const [totalAdmins, setTotalAdmins] = useState(null);
+  const [allCategories, setAllCategories] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
@@ -43,7 +58,19 @@ export function MemberProfilePage() {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [confirmDeletePhotoOpen, setConfirmDeletePhotoOpen] = useState(false);
 
-  // Clean up preview URL when pendingPhoto changes or unmounts
+  const [removeDialogOpen, setRemoveDialogOpen] = useState(false);
+
+  // Edit Member state
+  const [isEditing, setIsEditing] = useState(false);
+  const [editFullName, setEditFullName] = useState('');
+  const [editDob, setEditDob] = useState('');
+  const [editCategoryIds, setEditCategoryIds] = useState([]);
+  const [editInstagramLinks, setEditInstagramLinks] = useState(['']);
+  const [editFacebookLinks, setEditFacebookLinks] = useState(['']);
+  const [editContributions, setEditContributions] = useState([]);
+  const [editErrors, setEditErrors] = useState({});
+  const [editBusy, setEditBusy] = useState(false);
+
   useEffect(() => {
     return () => {
       if (pendingPhoto?.previewUrl) {
@@ -52,12 +79,40 @@ export function MemberProfilePage() {
     };
   }, [pendingPhoto]);
 
+  const populateEditFields = useCallback((profileData) => {
+    setEditFullName(profileData.fullName || '');
+    setEditDob(profileData.dateOfBirth || '');
+    setEditCategoryIds((profileData.categories || []).map((c) => c.id));
+    setEditInstagramLinks(
+      profileData.instagramLinks?.length
+        ? profileData.instagramLinks.map((l) => l.url)
+        : ['']
+    );
+    setEditFacebookLinks(
+      profileData.facebookLinks?.length
+        ? profileData.facebookLinks.map((l) => l.url)
+        : ['']
+    );
+    setEditContributions(
+      (profileData.contributions || []).map((c) => c.content)
+    );
+    setEditErrors({});
+  }, []);
+
   const loadMember = useCallback(async () => {
     setError('');
     try {
-      const profileData = await portalService.getMemberProfile(id);
+      const [profileData, categoriesData] = await Promise.all([
+        portalService.getMemberProfile(id),
+        portalService.getAdminCategories().catch(() => []),
+      ]);
       setMember(profileData);
       setTotalAdmins(profileData.totalAdmins ?? null);
+      setAllCategories(categoriesData || []);
+      populateEditFields(profileData);
+      if (searchParams.get('edit') === '1') {
+        setIsEditing(true);
+      }
     } catch (err) {
       if (err.status === 403) {
         navigate('/unauthorized', { replace: true });
@@ -67,11 +122,99 @@ export function MemberProfilePage() {
     } finally {
       setLoading(false);
     }
-  }, [id, navigate]);
+  }, [id, navigate, populateEditFields, searchParams]);
 
   useEffect(() => {
     loadMember();
   }, [loadMember]);
+
+  // Active categories + any already-assigned inactive categories (so admin can keep or uncheck them)
+  const editableCategories = useMemo(() => {
+    const assignedSet = new Set(
+      (member?.categories || []).map((c) => c.id)
+    );
+    const merged = new Map();
+    for (const cat of allCategories) {
+      if (cat.isActive || assignedSet.has(cat.id)) {
+        merged.set(cat.id, cat);
+      }
+    }
+    for (const assigned of member?.categories || []) {
+      if (!merged.has(assigned.id)) {
+        merged.set(assigned.id, assigned);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+  }, [allCategories, member]);
+
+  function openEditMode() {
+    if (!member) return;
+    populateEditFields(member);
+    setError('');
+    setSuccessNotice('');
+    setIsEditing(true);
+  }
+
+  function cancelEditMode() {
+    setIsEditing(false);
+    setEditErrors({});
+    if (searchParams.has('edit')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('edit');
+      setSearchParams(next, { replace: true });
+    }
+  }
+
+  async function handleSaveMemberEdit(event) {
+    event.preventDefault();
+    if (!member) return;
+    setError('');
+    setSuccessNotice('');
+
+    const validation = validateMemberEditPayload({
+      fullName: editFullName,
+      dateOfBirth: editDob,
+      categoryIds: editCategoryIds,
+      instagramLinks: editInstagramLinks,
+      facebookLinks: editFacebookLinks,
+      contributions:
+        member.contributions?.length > 0 || editContributions.length > 0
+          ? editContributions
+          : undefined,
+    });
+
+    if (!validation.valid) {
+      setEditErrors(validation.errors);
+      setError('Please check the highlighted fields before saving.');
+      return;
+    }
+
+    setEditErrors({});
+    setEditBusy(true);
+    try {
+      const updated = await portalService.updateMemberProfile(
+        member.id,
+        validation.sanitized
+      );
+      setMember(updated);
+      setTotalAdmins(updated.totalAdmins ?? totalAdmins);
+      populateEditFields(updated);
+      setIsEditing(false);
+      if (searchParams.has('edit')) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('edit');
+        setSearchParams(next, { replace: true });
+      }
+      setSuccessNotice('Member details updated successfully.');
+    } catch (err) {
+      if (err.fieldErrors) setEditErrors(err.fieldErrors);
+      setError(err.message || 'Unable to update member details.');
+    } finally {
+      setEditBusy(false);
+    }
+  }
 
   async function handleConfirmRoleChange() {
     if (!member) return;
@@ -176,6 +319,18 @@ export function MemberProfilePage() {
     }
   }
 
+  function handleRemovedMember(removed, result) {
+    setRemoveDialogOpen(false);
+    navigate('/admin/members', {
+      replace: true,
+      state: {
+        notice:
+          result?.storageCleanupWarning ||
+          `${removed.fullName} and their account have been permanently removed.`,
+      },
+    });
+  }
+
   if (loading) {
     return (
       <AdminLayout>
@@ -206,8 +361,12 @@ export function MemberProfilePage() {
   }
 
   const age = calculateAge(member.dateOfBirth);
+  const editAge = editDob ? calculateAge(editDob) : null;
+  const maxDateIso = getLocalTodayIso();
   const isLastAdmin =
     member.role === 'ADMIN' && totalAdmins !== null && totalAdmins <= 1;
+  const isSelf = member.userId === user?.id;
+  const canRemove = !isSelf && !isLastAdmin;
 
   return (
     <AdminLayout>
@@ -224,6 +383,38 @@ export function MemberProfilePage() {
           <ArrowLeft size={15} />
           Back to All Members
         </Link>
+
+        {isAdmin && (
+          <div className="profile-toolbar-actions">
+            {!isEditing && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={openEditMode}
+              >
+                <Pencil size={14} />
+                Edit Member
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-danger-outline btn-sm"
+              disabled={!canRemove}
+              title={
+                isSelf
+                  ? 'You cannot delete your own administrator account'
+                  : isLastAdmin
+                    ? 'Cannot remove the last remaining administrator'
+                    : 'Permanently remove this member'
+              }
+              onClick={() => setRemoveDialogOpen(true)}
+            >
+              <Trash2 size={14} />
+              Remove Member
+            </button>
+          </div>
+        )}
       </div>
 
       {successNotice && (
@@ -332,106 +523,261 @@ export function MemberProfilePage() {
           </div>
         </div>
 
-        {/* Personal Details */}
-        <div className="profile-details-grid-3">
-          <div>
-            <div className="detail-label">Age</div>
-            <div className="detail-value">
-              {age !== null ? `${age} years` : 'Unavailable'}
+        {isEditing ? (
+          <form
+            className="form-stack-compact"
+            style={{ paddingTop: 22 }}
+            onSubmit={handleSaveMemberEdit}
+            noValidate
+          >
+            <div className="field-group">
+              <label className="field-label" htmlFor="edit-full-name">
+                Full Name <span className="required-mark">*</span>
+              </label>
+              <input
+                id="edit-full-name"
+                type="text"
+                className={`text-input ${editErrors.fullName ? 'has-error' : ''}`}
+                value={editFullName}
+                onChange={(e) => setEditFullName(e.target.value)}
+                required
+              />
+              {editErrors.fullName && (
+                <p className="field-error">{editErrors.fullName}</p>
+              )}
             </div>
-          </div>
-          <div>
-            <div className="detail-label">Date of Birth</div>
-            <div className="detail-value">
-              {formatDisplayDate(member.dateOfBirth)}
-            </div>
-          </div>
-          <div>
-            <div className="detail-label">Registration Date</div>
-            <div className="detail-value">
-              {formatDisplayDate(member.createdAt?.slice(0, 10))}
-            </div>
-          </div>
-        </div>
 
-        {/* Contributions */}
-        <div className="profile-section">
-          <div className="detail-label">Contributions to Srijon Sondhani</div>
-          {member.contributions.length === 0 ? (
-            <p className="field-hint" style={{ marginTop: 8 }}>
-              No contributions entered.
-            </p>
-          ) : (
-            <ul className="contribution-items">
-              {member.contributions.map((item) => (
-                <li key={item.id} className="contribution-item-card">
-                  {item.content}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+            <div className="field-grid-2">
+              <div className="field-group">
+                <label className="field-label" htmlFor="edit-dob">
+                  Date of Birth <span className="required-mark">*</span>
+                </label>
+                <input
+                  id="edit-dob"
+                  type="date"
+                  max={maxDateIso}
+                  min="1900-01-01"
+                  className={`text-input ${editErrors.dateOfBirth ? 'has-error' : ''}`}
+                  value={editDob}
+                  onChange={(e) => setEditDob(e.target.value)}
+                  required
+                />
+                {editErrors.dateOfBirth && (
+                  <p className="field-error">{editErrors.dateOfBirth}</p>
+                )}
+              </div>
 
-        {/* Social Media */}
-        <div className="profile-section">
-          <div className="detail-label">Instagram</div>
-          {member.instagramLinks.length === 0 ? (
-            <p className="field-hint" style={{ marginTop: 8 }}>
-              No Instagram links provided.
-            </p>
-          ) : (
-            <ul className="social-link-list">
-              {member.instagramLinks.map((link) => {
-                const safeHref = getSafeSocialHref(link.url, 'instagram');
-                if (!safeHref) return null;
-                return (
-                  <li key={link.id}>
-                    <a
-                      href={safeHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="social-external-link"
+              <div className="field-group">
+                <span className="field-label">Age (automatically calculated)</span>
+                <div className="readonly-value-box">
+                  {editAge !== null
+                    ? `${editAge} ${editAge === 1 ? 'year' : 'years'}`
+                    : '—'}
+                </div>
+              </div>
+            </div>
+
+            <div className="field-group">
+              <span className="field-label">Participation Categories</span>
+              <CategorySelector
+                idPrefix="edit-cat"
+                categories={editableCategories}
+                selectedIds={editCategoryIds}
+                onChange={setEditCategoryIds}
+                error={editErrors.categoryIds}
+                emptyMessage="No categories exist yet."
+              />
+            </div>
+
+            <div className="social-profiles-panel">
+              <p className="social-profiles-title">Social Profiles</p>
+              <div className="social-profiles-grid">
+                <DynamicInputList
+                  idPrefix="edit-instagram"
+                  label="Instagram"
+                  items={editInstagramLinks}
+                  onChange={setEditInstagramLinks}
+                  placeholder="https://instagram.com/username"
+                  addLabel="Add"
+                  inputType="url"
+                  error={editErrors.instagramLinks}
+                />
+
+                <DynamicInputList
+                  idPrefix="edit-facebook"
+                  label="Facebook"
+                  items={editFacebookLinks}
+                  onChange={setEditFacebookLinks}
+                  placeholder="https://facebook.com/username"
+                  addLabel="Add"
+                  inputType="url"
+                  error={editErrors.facebookLinks}
+                />
+              </div>
+            </div>
+
+            {(member.contributions?.length > 0 ||
+              editContributions.length > 0) && (
+              <DynamicInputList
+                idPrefix="edit-contrib"
+                label="Legacy Contributions"
+                items={editContributions}
+                onChange={setEditContributions}
+                placeholder="Contribution details…"
+                addLabel="Add"
+                multiline
+                error={editErrors.contributions}
+              />
+            )}
+
+            <div className="form-submit-row">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={editBusy}
+                onClick={cancelEditMode}
+              >
+                <X size={15} />
+                Cancel
+              </button>
+
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={editBusy}
+              >
+                <Save size={15} />
+                {editBusy ? 'Saving Changes…' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <>
+            {/* Personal Details */}
+            <div className="profile-details-grid-3">
+              <div>
+                <div className="detail-label">Age</div>
+                <div className="detail-value">
+                  {age !== null ? `${age} years` : 'Unavailable'}
+                </div>
+              </div>
+              <div>
+                <div className="detail-label">Date of Birth</div>
+                <div className="detail-value">
+                  {formatDisplayDate(member.dateOfBirth)}
+                </div>
+              </div>
+              <div>
+                <div className="detail-label">Registration Date</div>
+                <div className="detail-value">
+                  {formatDisplayDate(member.createdAt?.slice(0, 10))}
+                </div>
+              </div>
+            </div>
+
+            {/* Categories */}
+            <div className="profile-section">
+              <div className="detail-label">Participation Categories</div>
+              {!member.categories || member.categories.length === 0 ? (
+                <p className="field-hint" style={{ marginTop: 8 }}>
+                  No categories assigned.
+                </p>
+              ) : (
+                <div className="profile-category-list">
+                  {member.categories.map((cat) => (
+                    <Link
+                      key={cat.id}
+                      to={`/admin/categories/${cat.id}`}
+                      className={`profile-category-chip ${
+                        !cat.isActive ? 'is-inactive' : ''
+                      }`}
                     >
-                      <Instagram size={15} />
-                      <span>{safeHref}</span>
-                      <ExternalLink size={13} />
-                    </a>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+                      <span>{cat.name}</span>
+                      {!cat.isActive && (
+                        <span className="category-chip-tag">Inactive</span>
+                      )}
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
 
-        <div className="profile-section">
-          <div className="detail-label">Facebook</div>
-          {member.facebookLinks.length === 0 ? (
-            <p className="field-hint" style={{ marginTop: 8 }}>
-              No Facebook links provided.
-            </p>
-          ) : (
-            <ul className="social-link-list">
-              {member.facebookLinks.map((link) => {
-                const safeHref = getSafeSocialHref(link.url, 'facebook');
-                if (!safeHref) return null;
-                return (
-                  <li key={link.id}>
-                    <a
-                      href={safeHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="social-external-link"
-                    >
-                      <Facebook size={15} />
-                      <span>{safeHref}</span>
-                      <ExternalLink size={13} />
-                    </a>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+            {/* Legacy Contributions (if any exist) */}
+            {member.contributions?.length > 0 && (
+              <div className="profile-section">
+                <div className="detail-label">Legacy Contributions</div>
+                <ul className="contribution-items">
+                  {member.contributions.map((item) => (
+                    <li key={item.id} className="contribution-item-card">
+                      {item.content}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Social Media */}
+            <div className="profile-section">
+              <div className="detail-label">Instagram</div>
+              {member.instagramLinks.length === 0 ? (
+                <p className="field-hint" style={{ marginTop: 8 }}>
+                  No Instagram links provided.
+                </p>
+              ) : (
+                <ul className="social-link-list">
+                  {member.instagramLinks.map((link) => {
+                    const safeHref = getSafeSocialHref(link.url, 'instagram');
+                    if (!safeHref) return null;
+                    return (
+                      <li key={link.id}>
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="social-external-link"
+                        >
+                          <Instagram size={15} />
+                          <span>{safeHref}</span>
+                          <ExternalLink size={13} />
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            <div className="profile-section">
+              <div className="detail-label">Facebook</div>
+              {member.facebookLinks.length === 0 ? (
+                <p className="field-hint" style={{ marginTop: 8 }}>
+                  No Facebook links provided.
+                </p>
+              ) : (
+                <ul className="social-link-list">
+                  {member.facebookLinks.map((link) => {
+                    const safeHref = getSafeSocialHref(link.url, 'facebook');
+                    if (!safeHref) return null;
+                    return (
+                      <li key={link.id}>
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="social-external-link"
+                        >
+                          <Facebook size={15} />
+                          <span>{safeHref}</span>
+                          <ExternalLink size={13} />
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </>
+        )}
       </article>
 
       {/* Role Management Confirmation */}
@@ -464,6 +810,14 @@ export function MemberProfilePage() {
         confirmLabel="Remove Photo"
         onCancel={() => setConfirmDeletePhotoOpen(false)}
         onConfirm={handleConfirmDeletePhoto}
+      />
+
+      {/* Remove Member (Two-Step Confirmation) */}
+      <RemoveMemberDialog
+        member={member}
+        open={removeDialogOpen}
+        onCancel={() => setRemoveDialogOpen(false)}
+        onRemoved={handleRemovedMember}
       />
 
       {/* Preview & Confirm New Photo Modal */}

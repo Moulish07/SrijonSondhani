@@ -4,6 +4,9 @@ export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_ORIGINAL_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_CONTRIBUTIONS = 20;
+export const MAX_CATEGORIES = 50;
+export const MIN_CATEGORY_NAME_LENGTH = 2;
+export const MAX_CATEGORY_NAME_LENGTH = 80;
 export const MAX_SOCIAL_LINKS_PER_PLATFORM = 10;
 export const MIN_PASSWORD_LENGTH = 10;
 export const MAX_PASSWORD_LENGTH = 128;
@@ -36,6 +39,80 @@ const PLATFORM_HOSTS = {
  */
 export function isValidUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value.trim());
+}
+
+/**
+ * Collapse repeated whitespace and trim category names consistently.
+ * @param {string} rawName
+ * @returns {string}
+ */
+export function normalizeCategoryName(rawName) {
+  return String(rawName ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Validate a participation category name.
+ * @param {string} rawName
+ * @returns {{ valid: boolean, normalized: string, error?: string }}
+ */
+export function validateCategoryName(rawName) {
+  const normalized = normalizeCategoryName(rawName);
+  if (
+    normalized.length < MIN_CATEGORY_NAME_LENGTH ||
+    normalized.length > MAX_CATEGORY_NAME_LENGTH ||
+    SINGLE_LINE_CONTROL_RE.test(normalized)
+  ) {
+    return {
+      valid: false,
+      normalized,
+      error: `Category name must be between ${MIN_CATEGORY_NAME_LENGTH} and ${MAX_CATEGORY_NAME_LENGTH} valid characters.`,
+    };
+  }
+  return { valid: true, normalized };
+}
+
+/**
+ * Deduplicate and validate an array of category UUIDs.
+ * @param {string[]} rawIds
+ * @param {object} [options]
+ * @param {boolean} [options.required]
+ * @returns {{ values: string[], error: string | null }}
+ */
+export function validateCategoryIds(rawIds, { required = false } = {}) {
+  const list = Array.isArray(rawIds) ? rawIds : [];
+  const unique = [];
+  const seen = new Set();
+
+  for (const raw of list) {
+    const id = String(raw ?? '').trim();
+    if (!id) continue;
+    if (!isValidUuid(id)) {
+      return { values: unique, error: 'Invalid category selection.' };
+    }
+    const lower = id.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      unique.push(id);
+    }
+  }
+
+  if (required && unique.length === 0) {
+    return {
+      values: unique,
+      error: 'Please select at least one category.',
+    };
+  }
+
+  if (unique.length > MAX_CATEGORIES) {
+    return {
+      values: unique,
+      error: `You may select at most ${MAX_CATEGORIES} categories.`,
+    };
+  }
+
+  return { values: unique, error: null };
 }
 
 /**
@@ -276,11 +353,16 @@ export function validateContributions(items) {
  * @param {object} input
  * @param {object} [options]
  * @param {boolean} [options.requireCredentials]
+ * @param {boolean} [options.requireCategory]
  * @param {Date} [options.referenceDate]
  */
 export function validateRegistrationPayload(
   input,
-  { requireCredentials = false, referenceDate = new Date() } = {}
+  {
+    requireCredentials = false,
+    requireCategory = false,
+    referenceDate = new Date(),
+  } = {}
 ) {
   const errors = {};
 
@@ -316,6 +398,13 @@ export function validateRegistrationPayload(
     errors.dateOfBirth = 'Please select a valid date of birth in the past.';
   }
 
+  const catResult = validateCategoryIds(input?.categoryIds, {
+    required: requireCategory,
+  });
+  if (catResult.error) {
+    errors.categoryIds = catResult.error;
+  }
+
   const contribResult = validateContributions(input?.contributions);
   if (contribResult.error) {
     errors.contributions = contribResult.error;
@@ -339,9 +428,79 @@ export function validateRegistrationPayload(
       password,
       fullName,
       dateOfBirth: dobStr,
+      categoryIds: catResult.values,
       contributions: contribResult.values,
       instagramLinks: igResult.values,
       facebookLinks: fbResult.values,
+    },
+  };
+}
+
+/**
+ * Validate administrator edits to an existing member profile.
+ * @param {object} input
+ * @param {object} [options]
+ * @param {Date} [options.referenceDate]
+ */
+export function validateMemberEditPayload(
+  input,
+  { referenceDate = new Date() } = {}
+) {
+  const errors = {};
+
+  const fullName = String(input?.fullName ?? '').trim();
+  if (
+    fullName.length < 2 ||
+    fullName.length > 120 ||
+    SINGLE_LINE_CONTROL_RE.test(fullName)
+  ) {
+    errors.fullName = 'Full name must be between 2 and 120 valid characters.';
+  }
+
+  const dobStr = String(input?.dateOfBirth ?? '').trim();
+  const parsedDob = parseCalendarDate(dobStr);
+  const age = parsedDob ? calculateAge(dobStr, referenceDate) : null;
+  if (!parsedDob || parsedDob.year < 1900 || age === null || age < 0 || age > 125) {
+    errors.dateOfBirth = 'Please select a valid date of birth in the past.';
+  }
+
+  const catResult = validateCategoryIds(input?.categoryIds, {
+    required: false,
+  });
+  if (catResult.error) {
+    errors.categoryIds = catResult.error;
+  }
+
+  const igResult = validateSocialList(input?.instagramLinks, 'instagram');
+  if (igResult.errors.length > 0) {
+    errors.instagramLinks = igResult.errors[0];
+  }
+
+  const fbResult = validateSocialList(input?.facebookLinks, 'facebook');
+  if (fbResult.errors.length > 0) {
+    errors.facebookLinks = fbResult.errors[0];
+  }
+
+  let contributions = null;
+  if (Array.isArray(input?.contributions)) {
+    const contribResult = validateContributions(input.contributions);
+    if (contribResult.error) {
+      errors.contributions = contribResult.error;
+    } else {
+      contributions = contribResult.values;
+    }
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+    sanitized: {
+      fullName,
+      dateOfBirth: dobStr,
+      categoryIds: catResult.values,
+      instagramLinks: igResult.values,
+      facebookLinks: fbResult.values,
+      contributions,
     },
   };
 }

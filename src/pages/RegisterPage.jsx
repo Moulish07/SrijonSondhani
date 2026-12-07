@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, ImagePlus, MailCheck, Trash2 } from 'lucide-react';
 import { calculateAge, getLocalTodayIso } from '../../shared/dates.js';
 import { validateRegistrationPayload } from '../../shared/validation.js';
+import { CategorySelector } from '../components/CategorySelector.jsx';
 import { DynamicInputList } from '../components/DynamicInputList.jsx';
 import { FallingLeavesBackground } from '../components/FallingLeavesBackground.jsx';
 import { TurnstileWidget } from '../components/TurnstileWidget.jsx';
@@ -25,7 +26,10 @@ export function RegisterPage() {
   const [website, setWebsite] = useState('');
   const [fullName, setFullName] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
-  const [contributions, setContributions] = useState(['']);
+  const [categories, setCategories] = useState([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState('');
+  const [categoryIds, setCategoryIds] = useState([]);
   const [instagramLinks, setInstagramLinks] = useState(['']);
   const [facebookLinks, setFacebookLinks] = useState(['']);
 
@@ -51,6 +55,35 @@ export function RegisterPage() {
     setPhotoPreviewUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [photoFile]);
+
+  useEffect(() => {
+    let cancelled = false;
+    portalService
+      .getActiveCategories()
+      .then((list) => {
+        if (!cancelled) {
+          setCategories(Array.isArray(list) ? list : []);
+          setCategoriesError('');
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCategories([]);
+          setCategoriesError(
+            err?.message || 'Unable to load participation categories.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCategoriesLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const computedAge = dateOfBirth ? calculateAge(dateOfBirth) : null;
   const maxDateIso = getLocalTodayIso();
@@ -100,6 +133,7 @@ export function RegisterPage() {
     setSubmitError('');
 
     const requireCredentials = !user;
+    const requireCategory = categories.length > 0;
     const validation = validateRegistrationPayload(
       {
         email,
@@ -107,11 +141,11 @@ export function RegisterPage() {
         website,
         fullName,
         dateOfBirth,
-        contributions,
+        categoryIds,
         instagramLinks,
         facebookLinks,
       },
-      { requireCredentials }
+      { requireCredentials, requireCategory }
     );
 
     if (!validation.valid) {
@@ -470,17 +504,32 @@ export function RegisterPage() {
             </div>
           </div>
 
-          {/* Contributions */}
-          <DynamicInputList
-            idPrefix="contrib"
-            label="Contributions"
-            items={contributions}
-            onChange={setContributions}
-            placeholder="Poetry, prose, recitation, editorial…"
-            addLabel="Add"
-            multiline
-            error={fieldErrors.contributions}
-          />
+          {/* Participation Categories */}
+          <div className="field-group">
+            <span className="field-label">
+              Participation Categories{' '}
+              {categories.length > 0 && (
+                <span className="required-mark">*</span>
+              )}
+            </span>
+            <CategorySelector
+              idPrefix="reg-cat"
+              categories={categories}
+              selectedIds={categoryIds}
+              onChange={(nextIds) => {
+                setCategoryIds(nextIds);
+                setFieldErrors((prev) => {
+                  if (!prev.categoryIds) return prev;
+                  const next = { ...prev };
+                  delete next.categoryIds;
+                  return next;
+                });
+              }}
+              loading={categoriesLoading}
+              error={fieldErrors.categoryIds || categoriesError}
+              emptyMessage="No active participation categories are available right now."
+            />
+          </div>
 
           {/* Compact Social Profiles */}
           <div className="social-profiles-panel">

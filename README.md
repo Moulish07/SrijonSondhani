@@ -6,13 +6,15 @@ Minimal, secure, dark-themed membership portal for the Bengali literary and crea
 
 ## Features & Routes
 
-- `/` & `/register` — Minimal public member registration with subtle CSS falling-leaf backdrop, browser-side WebP photo optimisation (max `512 × 512 px`, targeting `150–200 KB`), live age calculation from date of birth, multi-entry contributions, HTTPS-only Instagram/Facebook links, strong password enforcement, and duplicate-account protection.
+- `/` & `/register` — Minimal public member registration with subtle CSS falling-leaf backdrop, browser-side WebP photo optimisation (max `512 × 512 px`, targeting `150–200 KB`), live age calculation from date of birth, admin-managed multi-select participation categories, HTTPS-only Instagram/Facebook links, strong password enforcement, and duplicate-account protection.
 - `/login` — Email/password authentication with persistent PKCE sessions, inline password-reset request flow, and role-based redirection (`ADMIN` → `/admin/dashboard`, `MEMBER` → `/member`).
 - `/reset-password` — Secure password recovery completion view for Supabase recovery links.
 - `/member` — Member-only confirmation landing displaying strictly the signed-in member's own record.
-- `/admin/dashboard` — Administrator overview with total members, total administrators, total contributions, recent members, and Today's & Upcoming Birthdays.
-- `/admin/members` — Searchable and sortable directory (`Newest registration` or `Alphabetical A–Z`).
-- `/admin/members/:id` — Individual member profile with visually separated contributions, clickable external social links, role promotion/demotion with last-admin protection, and administrator photo replacement/removal.
+- `/admin/dashboard` — Administrator overview with total members, total administrators, active categories, recent members (with Edit & Remove actions), category snapshot, and Today's & Upcoming Birthdays.
+- `/admin/members` — Searchable and sortable directory (`Newest registration` or `Alphabetical A–Z`) showing member categories with Edit and Remove actions.
+- `/admin/categories` & `/admin/categories/:id` — Admin-only dynamic member categorization view grouping members by category with member counts and category drill-down lists.
+- `/admin/manage-categories` — Admin-only category management (create, rename, activate/deactivate, view member counts, and guarded delete for unused categories).
+- `/admin/members/:id` — Individual member profile with full inline admin editing (name, DOB, categories, social links, legacy contributions), photo replacement/removal, role promotion/demotion with last-admin protection, and two-step permanent member removal.
 - `/admin/birthdays` — Dedicated birthday management view (Today's Birthdays and chronological Upcoming Birthdays handling December–January rollovers and leap years without exposing extra private data).
 - `/unauthorized` — Access denied view for unauthorized route access.
 
@@ -24,7 +26,8 @@ Minimal, secure, dark-themed membership portal for the Bengali literary and crea
 auth.users (Supabase Auth)
   ├── user_roles (user_id UNIQUE, role: 'MEMBER' | 'ADMIN')
   └── members (auth_user_id UNIQUE, full_name, date_of_birth, profile_photo_url)
-        ├── member_contributions (member_id FK -> CASCADE)
+        ├── member_categories    (member_id CASCADE, category_id RESTRICT -> categories)
+        ├── member_contributions (member_id FK -> CASCADE, legacy records)
         └── member_social_links  (member_id FK -> CASCADE, 'Instagram' | 'Facebook')
 
 Supabase Storage (private bucket: member-photos)
@@ -44,6 +47,7 @@ Apply the SQL migrations **in exact order** inside the Supabase **SQL Editor**:
 2. [002_rls_auth_and_storage.sql](./supabase/migrations/002_rls_auth_and_storage.sql) — `on_auth_user_created` trigger forcing `'MEMBER'`, non-recursive `SECURITY DEFINER` role helpers (`public.is_admin()`), table RLS policies, `register_member`, `set_member_role` (with `FOR UPDATE` last-admin protection), and `get_admin_dashboard_overview`.
 3. [003_storage_and_member_photos.sql](./supabase/migrations/003_storage_and_member_photos.sql) — Tightens `members` update policy to `ADMIN` only, adds `set_initial_member_photo` and `admin_set_member_photo` RPCs, and enforces strict Storage RLS on `member-photos/{member_uuid}/profile.webp` (members can upload once during initial registration into their own member folder and cannot replace/delete afterward; only `ADMIN` users can replace or delete photos).
 4. [004_security_hardening.sql](./supabase/migrations/004_security_hardening.sql) — Revokes default table/function grants from `anon`/`PUBLIC`, closes direct PostgREST `members` photo-path injection and `member_social_links` domain/HTTP bypasses, adds `photo_locked` enforcement, preserves legacy `{auth_user_id}` read compatibility, and adds deadlock-safe advisory locking on role updates.
+5. [005_categories_and_member_management.sql](./supabase/migrations/005_categories_and_member_management.sql) — Adds `categories` and `member_categories` tables with case-insensitive whitespace-normalized unique names, strict `ADMIN`-only category CRUD/overview RPCs (`admin_create_category`, `admin_update_category`, `admin_delete_category`, `admin_get_categories_with_counts`, `admin_get_category_members`), updates `register_member()` to validate active category IDs, restricts post-registration `member_categories`/`member_social_links`/`member_contributions` writes to `ADMIN`, and adds `admin_update_member_profile()` for full admin editing.
 
 ---
 
@@ -102,9 +106,10 @@ Copy `.env.example` to `.env` for local usage (`.env` is gitignored — **never*
 ## Free-Tier Deployment Instructions (Vercel + Supabase)
 
 1. Push the repository to GitHub (verify `git status` shows `.env` is ignored and not staged).
-2. Ensure all three SQL migrations (`001`, `002`, `003`) have been executed in Supabase SQL Editor and `npm run seed:supabase` has provisioned your first `ADMIN`.
-3. In **Supabase Dashboard → Authentication → URL Configuration**, add your Vercel deployment URL (e.g., `https://your-portal.vercel.app`) to **Site URL** and **Redirect URLs**.
-   - If you keep **Confirm email** enabled, deploy [supabase/functions/register-member/index.ts](./supabase/functions/register-member/index.ts) (`supabase functions deploy register-member`) and set `VITE_SUPABASE_USE_EDGE_REGISTER=true`. Otherwise, disable **Confirm email** under **Authentication → Providers → Email** and set `VITE_SUPABASE_USE_EDGE_REGISTER=false`.
+2. Ensure all five SQL migrations (`001`, `002`, `003`, `004`, `005`) have been executed in Supabase SQL Editor and `npm run seed:supabase` has provisioned your first `ADMIN`.
+3. Deploy the privileged **`delete-member`** Edge Function ([supabase/functions/delete-member/index.ts](./supabase/functions/delete-member/index.ts)) so administrators can permanently delete members along with their Auth users and private Storage photos (`supabase functions deploy delete-member`). If migrating older deployments, also redeploy `register-member` (`supabase functions deploy register-member`).
+4. In **Supabase Dashboard → Authentication → URL Configuration**, add your Vercel deployment URL (e.g., `https://your-portal.vercel.app`, `.../register`, `.../reset-password`) to **Site URL** and **Redirect URLs**.
+   - If you keep **Confirm email** enabled alongside `register-member`, set `VITE_SUPABASE_USE_EDGE_REGISTER=true`. Otherwise, with email confirmation flows on direct sign-up (`register_member` RPC fallback), keep `VITE_SUPABASE_USE_EDGE_REGISTER=false` and configure Turnstile/redirect URLs.
 4. Import the GitHub repository into **Vercel** (Hobby / Free Plan):
    - **Framework Preset**: Vite
    - **Build Command**: `npm run build`

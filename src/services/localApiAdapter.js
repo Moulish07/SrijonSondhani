@@ -41,7 +41,6 @@ export const localApiAdapter = {
   },
 
   async requestPasswordReset() {
-    // Local SQLite fallback has no mail transport; return generic safe message
     return { ok: true, localMode: true };
   },
 
@@ -55,6 +54,11 @@ export const localApiAdapter = {
     return parseApiResponse(res);
   },
 
+  async getActiveCategories() {
+    const res = await fetch('/api/categories', { credentials: 'include' });
+    return parseApiResponse(res);
+  },
+
   async registerMember(payload) {
     const formData = new FormData();
     if (payload.email) formData.append('email', payload.email);
@@ -62,6 +66,10 @@ export const localApiAdapter = {
     if (payload.website) formData.append('website', payload.website);
     formData.append('fullName', payload.fullName);
     formData.append('dateOfBirth', payload.dateOfBirth);
+    formData.append(
+      'categoryIds',
+      JSON.stringify(payload.categoryIds || [])
+    );
     formData.append(
       'contributions',
       JSON.stringify(payload.contributions || [])
@@ -102,10 +110,83 @@ export const localApiAdapter = {
     return parseApiResponse(res);
   },
 
+  async getAdminCategories() {
+    const res = await fetch('/api/admin/categories', {
+      credentials: 'include',
+    });
+    return parseApiResponse(res);
+  },
+
+  async createCategory(name) {
+    const res = await fetch('/api/admin/categories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ name }),
+    });
+    return parseApiResponse(res);
+  },
+
+  async updateCategory(categoryId, updates) {
+    const res = await fetch(
+      `/api/admin/categories/${encodeURIComponent(categoryId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(updates),
+      }
+    );
+    return parseApiResponse(res);
+  },
+
+  async deleteCategory(categoryId) {
+    const res = await fetch(
+      `/api/admin/categories/${encodeURIComponent(categoryId)}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+      }
+    );
+    return parseApiResponse(res);
+  },
+
+  async getCategoryMembers(categoryId) {
+    const res = await fetch(
+      `/api/admin/categories/${encodeURIComponent(categoryId)}/members`,
+      { credentials: 'include' }
+    );
+    return parseApiResponse(res);
+  },
+
   async getMemberProfile(memberId) {
     const res = await fetch(
       `/api/admin/members/${encodeURIComponent(memberId)}`,
       {
+        credentials: 'include',
+      }
+    );
+    return parseApiResponse(res);
+  },
+
+  async updateMemberProfile(memberId, payload) {
+    const res = await fetch(
+      `/api/admin/members/${encodeURIComponent(memberId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      }
+    );
+    return parseApiResponse(res);
+  },
+
+  async deleteMember(memberId) {
+    const res = await fetch(
+      `/api/admin/members/${encodeURIComponent(memberId)}`,
+      {
+        method: 'DELETE',
         credentials: 'include',
       }
     );

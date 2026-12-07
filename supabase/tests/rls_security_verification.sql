@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Srijon Sondhani — PostgreSQL / Supabase RLS & Storage Security Verification
--- Run inside Supabase SQL Editor after applying migrations 001, 002, 003, and 004.
+-- Run inside Supabase SQL Editor after applying migrations 001 through 005.
 -- Runs inside a transaction and rolls back cleanly at the end.
 -- ============================================================================
 
@@ -13,6 +13,9 @@ DECLARE
   v_member_b_id UUID := gen_random_uuid();
   v_member_a_row UUID;
   v_member_b_row UUID;
+  v_active_cat_id UUID;
+  v_inactive_cat_id UUID;
+  v_created_cat JSONB;
   v_count INTEGER;
   v_raised BOOLEAN;
 BEGIN
@@ -25,6 +28,14 @@ BEGIN
 
   UPDATE public.user_roles SET role = 'ADMIN' WHERE user_id = v_admin_id;
 
+  INSERT INTO public.categories (name, is_active)
+  VALUES ('RLS Active Verification', true)
+  RETURNING id INTO v_active_cat_id;
+
+  INSERT INTO public.categories (name, is_active)
+  VALUES ('RLS Inactive Verification', false)
+  RETURNING id INTO v_inactive_cat_id;
+
   INSERT INTO public.members (auth_user_id, full_name, date_of_birth)
   VALUES (v_member_a_id, 'RLS Member A', DATE '1996-03-15')
   RETURNING id INTO v_member_a_row;
@@ -33,10 +44,13 @@ BEGIN
   VALUES (v_member_b_id, 'RLS Member B', DATE '1998-09-20')
   RETURNING id INTO v_member_b_row;
 
+  INSERT INTO public.member_categories (member_id, category_id)
+  VALUES (v_member_b_row, v_active_cat_id);
+
   INSERT INTO public.member_contributions (member_id, contribution)
   VALUES (v_member_b_row, 'Member B private contribution');
 
-  -- 2. ANON has no privileges / sees 0 rows
+  -- 2. ANON has no privileges on private tables & sees only active categories
   SET LOCAL ROLE anon;
   v_raised := false;
   BEGIN
@@ -47,6 +61,14 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN
     v_raised := true;
   END;
+  SELECT count(*) INTO v_count FROM public.categories WHERE id = v_inactive_cat_id;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'SECURITY FAIL: anon could see inactive categories';
+  END IF;
+  SELECT count(*) INTO v_count FROM public.categories WHERE id = v_active_cat_id;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FUNCTIONAL FAIL: anon could not read active categories';
+  END IF;
   RESET ROLE;
 
   -- 3. MEMBER A isolation & Storage RLS tests
@@ -59,33 +81,68 @@ BEGIN
     RAISE EXCEPTION 'SECURITY FAIL: Member A saw % rows (expected 1)', v_count;
   END IF;
 
-  -- Member A cannot read Member B contributions
+  -- Member A cannot read Member B contributions or category assignments
   SELECT count(*) INTO v_count FROM public.member_contributions WHERE member_id = v_member_b_row;
   IF v_count <> 0 THEN
     RAISE EXCEPTION 'SECURITY FAIL: Member A read Member B contributions';
   END IF;
 
-  -- Member A CANNOT insert http:// or evil domain into member_social_links directly
+  SELECT count(*) INTO v_count FROM public.member_categories WHERE member_id = v_member_b_row;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Member A read Member B categories';
+  END IF;
+
+  -- Member A CANNOT directly write to member_social_links or member_categories after registration (Migration 005 ADMIN-only)
   v_raised := false;
   BEGIN
     INSERT INTO public.member_social_links (member_id, platform, url)
-    VALUES (v_member_a_row, 'Instagram', 'https://evil-phishing.example.com/test');
-  EXCEPTION WHEN check_violation THEN
+    VALUES (v_member_a_row, 'Instagram', 'https://instagram.com/direct.bypass');
+  EXCEPTION WHEN insufficient_privilege THEN
     v_raised := true;
   END;
   IF NOT v_raised THEN
-    RAISE EXCEPTION 'SECURITY FAIL: Non-Instagram URL allowed in member_social_links';
+    RAISE EXCEPTION 'SECURITY FAIL: Member A wrote directly to member_social_links';
   END IF;
 
   v_raised := false;
   BEGIN
-    INSERT INTO public.member_social_links (member_id, platform, url)
-    VALUES (v_member_a_row, 'Facebook', 'http://facebook.com/insecure');
-  EXCEPTION WHEN check_violation THEN
+    INSERT INTO public.member_categories (member_id, category_id)
+    VALUES (v_member_a_row, v_active_cat_id);
+  EXCEPTION WHEN insufficient_privilege THEN
     v_raised := true;
   END;
   IF NOT v_raised THEN
-    RAISE EXCEPTION 'SECURITY FAIL: Insecure http:// URL allowed in member_social_links';
+    RAISE EXCEPTION 'SECURITY FAIL: Member A wrote directly to member_categories';
+  END IF;
+
+  v_raised := false;
+  BEGIN
+    PERFORM public.admin_create_category('Unauthorized Category');
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Member A executed admin_create_category';
+  END IF;
+
+  v_raised := false;
+  BEGIN
+    PERFORM public.admin_get_category_members(v_active_cat_id);
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Member A executed admin_get_category_members';
+  END IF;
+
+  v_raised := false;
+  BEGIN
+    PERFORM public.admin_update_member_profile(v_member_a_row, 'Bypass Name', DATE '1996-03-15');
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Member A executed admin_update_member_profile';
   END IF;
 
   -- Member A can upload initial {member_a_uuid}/profile.webp ONCE
@@ -209,6 +266,78 @@ BEGIN
     RAISE EXCEPTION 'FUNCTIONAL FAIL: Admin could not demote Member A';
   END IF;
 
+  -- Social link DB constraints enforced even for ADMIN inserts
+  v_raised := false;
+  BEGIN
+    INSERT INTO public.member_social_links (member_id, platform, url)
+    VALUES (v_member_a_row, 'Instagram', 'https://evil-phishing.example.com/test');
+  EXCEPTION WHEN check_violation THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Non-Instagram URL allowed in member_social_links';
+  END IF;
+
+  v_raised := false;
+  BEGIN
+    INSERT INTO public.member_social_links (member_id, platform, url)
+    VALUES (v_member_a_row, 'Facebook', 'http://facebook.com/insecure');
+  EXCEPTION WHEN check_violation THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Insecure http:// URL allowed in member_social_links';
+  END IF;
+
+  -- Category management, in-use delete block & complete member edit
+  v_created_cat := public.admin_create_category('  RLS  Temp  Cat ');
+  IF v_created_cat->>'name' <> 'RLS Temp Cat' THEN
+    RAISE EXCEPTION 'FUNCTIONAL FAIL: Category whitespace normalization failed';
+  END IF;
+
+  v_raised := false;
+  BEGIN
+    PERFORM public.admin_delete_category(v_active_cat_id);
+  EXCEPTION WHEN raise_exception THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: In-use category deletion was not blocked';
+  END IF;
+
+  -- Cannot newly assign an unassigned inactive category via admin_update_member_profile
+  v_raised := false;
+  BEGIN
+    PERFORM public.admin_update_member_profile(
+      v_member_a_row,
+      'RLS Member A Updated',
+      DATE '1996-03-15',
+      ARRAY[v_inactive_cat_id],
+      '{}',
+      '{}',
+      NULL
+    );
+  EXCEPTION WHEN invalid_parameter_value THEN
+    v_raised := true;
+  END;
+  IF NOT v_raised THEN
+    RAISE EXCEPTION 'SECURITY FAIL: Unassigned inactive category allowed in member edit';
+  END IF;
+
+  PERFORM public.admin_update_member_profile(
+    v_member_a_row,
+    'RLS Member A Updated',
+    DATE '1996-03-16',
+    ARRAY[v_active_cat_id],
+    ARRAY['https://instagram.com/rls.updated'],
+    ARRAY['https://facebook.com/rls.updated'],
+    NULL
+  );
+
+  IF NOT public.admin_delete_category((v_created_cat->>'id')::uuid) THEN
+    RAISE EXCEPTION 'FUNCTIONAL FAIL: Unused category deletion failed';
+  END IF;
+
   -- Verify last-administrator protection
   RESET ROLE;
   UPDATE public.user_roles SET role = 'MEMBER' WHERE role = 'ADMIN' AND user_id <> v_admin_id;
@@ -225,7 +354,7 @@ BEGIN
   END IF;
   RESET ROLE;
 
-  RAISE NOTICE 'ALL RLS AND STORAGE SECURITY CHECKS (001-004) PASSED';
+  RAISE NOTICE 'ALL RLS AND STORAGE SECURITY CHECKS (001-005) PASSED';
 END
 $$;
 

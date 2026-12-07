@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   getSafeSocialHref,
   isValidUuid,
+  normalizeCategoryName,
+  validateCategoryIds,
+  validateCategoryName,
+  validateMemberEditPayload,
   validatePasswordStrength,
   validateRegistrationPayload,
   validateSocialUrl,
@@ -130,5 +134,72 @@ describe('Validation & Social URL Security', () => {
 
     expect(isValidUuid('550e8400-e29b-41d4-a716-446655440000')).toBe(true);
     expect(isValidUuid('not-a-uuid')).toBe(false);
+  });
+
+  it('normalizes and validates category names, UUID selections, and member edit payloads', () => {
+    expect(normalizeCategoryName('   Voice   Over  ')).toBe('Voice Over');
+    expect(validateCategoryName('a')).toEqual({
+      valid: false,
+      normalized: 'a',
+      error: 'Category name must be between 2 and 80 valid characters.',
+    });
+    expect(validateCategoryName('  Poetry  Recitation ')).toEqual({
+      valid: true,
+      normalized: 'Poetry Recitation',
+    });
+
+    const catA = '11111111-1111-4111-8111-111111111111';
+    const catB = '22222222-2222-4222-8222-222222222222';
+    expect(validateCategoryIds([], { required: true }).error).toMatch(
+      /select at least one category/i
+    );
+    expect(validateCategoryIds([catA, catA, catB]).values).toEqual([catA, catB]);
+    expect(validateCategoryIds(['not-a-uuid']).error).toMatch(/invalid/i);
+
+    const ref = new Date(2026, 11, 4);
+    const reqReg = validateRegistrationPayload(
+      {
+        email: 'cat.member@example.com',
+        password: 'StrongPassword123',
+        fullName: 'Category Member',
+        dateOfBirth: '1999-05-15',
+        categoryIds: [],
+      },
+      { requireCredentials: true, requireCategory: true, referenceDate: ref }
+    );
+    expect(reqReg.valid).toBe(false);
+    expect(reqReg.errors.categoryIds).toBeDefined();
+
+    const editOk = validateMemberEditPayload(
+      {
+        fullName: '  Updated Name  ',
+        dateOfBirth: '1998-06-20',
+        categoryIds: [catA, catB, catA],
+        instagramLinks: ['instagram.com/updated.user'],
+        facebookLinks: ['https://facebook.com/updated.user'],
+      },
+      { referenceDate: ref }
+    );
+    expect(editOk.valid).toBe(true);
+    expect(editOk.sanitized.fullName).toBe('Updated Name');
+    expect(editOk.sanitized.categoryIds).toEqual([catA, catB]);
+    expect(editOk.sanitized.instagramLinks).toEqual([
+      'https://instagram.com/updated.user',
+    ]);
+
+    const editBad = validateMemberEditPayload(
+      {
+        fullName: 'X',
+        dateOfBirth: '2099-01-01',
+        categoryIds: ['bad-id'],
+        instagramLinks: ['http://instagram.com/insecure'],
+      },
+      { referenceDate: ref }
+    );
+    expect(editBad.valid).toBe(false);
+    expect(editBad.errors.fullName).toBeDefined();
+    expect(editBad.errors.dateOfBirth).toBeDefined();
+    expect(editBad.errors.categoryIds).toBeDefined();
+    expect(editBad.errors.instagramLinks).toMatch(/https:\/\//i);
   });
 });

@@ -3,7 +3,9 @@ import { Layout } from './components/Layout.jsx';
 import { ProtectedRoute } from './components/ProtectedRoute.jsx';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import { AdminBirthdaysPage } from './pages/AdminBirthdaysPage.jsx';
+import { AdminCategoriesPage } from './pages/AdminCategoriesPage.jsx';
 import { AdminDashboardPage } from './pages/AdminDashboardPage.jsx';
+import { AdminManageCategoriesPage } from './pages/AdminManageCategoriesPage.jsx';
 import { AdminMembersPage } from './pages/AdminMembersPage.jsx';
 import { LoginPage } from './pages/LoginPage.jsx';
 import { MemberLandingPage } from './pages/MemberLandingPage.jsx';
@@ -73,6 +75,30 @@ export function App() {
               element={
                 <ProtectedRoute requireAdmin>
                   <MemberProfilePage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/categories"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <AdminCategoriesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/categories/:categoryId"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <AdminCategoriesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/manage-categories"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <AdminManageCategoriesPage />
                 </ProtectedRoute>
               }
             />

@@ -2,7 +2,7 @@
 -- Srijon Sondhani — Automated pgTAP Database & Storage Security Test Suite
 -- Run inside Supabase SQL Editor as default role `postgres` (NOT impersonating
 -- anon/authenticated in the editor UI — this script switches roles internally
--- to test RLS across postgres, anon, MEMBER, and ADMIN) after migrations 001–004.
+-- to test RLS across postgres, anon, MEMBER, and ADMIN) after migrations 001–005.
 -- Executes inside a transaction and rolls back cleanly.
 -- ============================================================================
 
@@ -71,7 +71,7 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
-SELECT plan(37);
+SELECT plan(57);
 
 -- ----------------------------------------------------------------------------
 -- 1. Schema RLS & Grant Checks
@@ -79,6 +79,14 @@ SELECT plan(37);
 SELECT ok(
   (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.members'::regclass),
   'RLS is enabled on public.members'
+);
+SELECT ok(
+  (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.categories'::regclass),
+  'RLS is enabled on public.categories'
+);
+SELECT ok(
+  (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.member_categories'::regclass),
+  'RLS is enabled on public.member_categories'
 );
 SELECT ok(
   (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.member_contributions'::regclass),
@@ -148,6 +156,22 @@ UPDATE public.user_roles
 SET role = 'ADMIN'
 WHERE user_id = current_setting('test.admin_uid')::uuid;
 
+INSERT INTO public.categories (name, is_active)
+VALUES ('pgTAP Active Cat', true);
+SELECT set_config(
+  'test.active_cat_id',
+  (SELECT id::text FROM public.categories WHERE name = 'pgTAP Active Cat'),
+  true
+);
+
+INSERT INTO public.categories (name, is_active)
+VALUES ('pgTAP Inactive Cat', false);
+SELECT set_config(
+  'test.inactive_cat_id',
+  (SELECT id::text FROM public.categories WHERE name = 'pgTAP Inactive Cat'),
+  true
+);
+
 -- ----------------------------------------------------------------------------
 -- 3. Member A Registration, Initial Photo Lock & Validation Checks
 -- ----------------------------------------------------------------------------
@@ -163,7 +187,8 @@ SELECT set_config(
         NULL,
         ARRAY['Poetry'],
         ARRAY['https://instagram.com/pgtap.a'],
-        ARRAY['https://facebook.com/pgtap.a']
+        ARRAY['https://facebook.com/pgtap.a'],
+        ARRAY[current_setting('test.active_cat_id')::uuid]
       )::text
     $q$
   ),
@@ -261,7 +286,7 @@ SELECT is(
   'Member A cannot update own photo in storage.objects'
 );
 
--- Member A cannot inject http:// or arbitrary domain into member_social_links
+-- Member A cannot bypass registration lock by writing directly to social links or categories
 SELECT throws_ok(
   $t$
     SELECT pg_temp.exec_count_as(
@@ -269,14 +294,14 @@ SELECT throws_ok(
       current_setting('test.member_a_uid'),
       format(
         $q$INSERT INTO public.member_social_links (member_id, platform, url)
-           VALUES (%L::uuid, 'Instagram', 'https://evil.example.com/phish')$q$,
+           VALUES (%L::uuid, 'Instagram', 'https://instagram.com/direct.bypass')$q$,
         current_setting('test.member_a_id')
       )
     )
   $t$,
-  '23514',
+  '42501',
   NULL,
-  'member_social_links rejects non-Instagram phishing HTTPS domain'
+  'Member A cannot insert directly into member_social_links post-registration'
 );
 
 SELECT throws_ok(
@@ -285,15 +310,16 @@ SELECT throws_ok(
       'authenticated',
       current_setting('test.member_a_uid'),
       format(
-        $q$INSERT INTO public.member_social_links (member_id, platform, url)
-           VALUES (%L::uuid, 'Facebook', 'http://facebook.com/insecure')$q$,
-        current_setting('test.member_a_id')
+        $q$INSERT INTO public.member_categories (member_id, category_id)
+           VALUES (%L::uuid, %L::uuid)$q$,
+        current_setting('test.member_a_id'),
+        current_setting('test.active_cat_id')
       )
     )
   $t$,
-  '23514',
+  '42501',
   NULL,
-  'member_social_links rejects insecure http:// URL'
+  'Member A cannot insert directly into member_categories post-registration'
 );
 
 -- ----------------------------------------------------------------------------
@@ -331,6 +357,15 @@ SELECT is(
   pg_temp.query_text_as('authenticated', current_setting('test.member_b_uid'), 'SELECT count(*)::text FROM public.members'),
   '1',
   'Member B sees only own member row'
+);
+SELECT is(
+  pg_temp.query_text_as(
+    'authenticated',
+    current_setting('test.member_b_uid'),
+    format($q$SELECT count(*)::text FROM public.member_categories WHERE member_id = %L::uuid$q$, current_setting('test.member_a_id'))
+  ),
+  '0',
+  'Member B cannot read Member A category assignments'
 );
 SELECT is(
   pg_temp.query_text_as(
@@ -425,6 +460,42 @@ SELECT throws_ok(
   NULL,
   'Member B cannot call admin_set_member_photo'
 );
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.query_text_as(
+      'authenticated',
+      current_setting('test.member_b_uid'),
+      $q$SELECT public.admin_create_category('Bypass Cat')::text$q$
+    )
+  $t$,
+  '42501',
+  NULL,
+  'Member B cannot call admin_create_category'
+);
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.query_text_as(
+      'authenticated',
+      current_setting('test.member_b_uid'),
+      format($q$SELECT public.admin_get_category_members(%L::uuid)::text$q$, current_setting('test.active_cat_id'))
+    )
+  $t$,
+  '42501',
+  NULL,
+  'Member B cannot call admin_get_category_members'
+);
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.query_text_as(
+      'authenticated',
+      current_setting('test.member_b_uid'),
+      format($q$SELECT public.admin_update_member_profile(%L::uuid, 'Bypass', DATE '1996-05-10')::text$q$, current_setting('test.member_b_id'))
+    )
+  $t$,
+  '42501',
+  NULL,
+  'Member B cannot call admin_update_member_profile'
+);
 
 -- ----------------------------------------------------------------------------
 -- 5. Anonymous Visitor Checks
@@ -434,6 +505,33 @@ SELECT throws_ok(
   '42501',
   NULL,
   'anon lacks table permission on public.members'
+);
+
+SELECT is(
+  pg_temp.query_text_as(
+    'anon',
+    NULL,
+    format($q$SELECT count(*)::text FROM public.categories WHERE id = %L::uuid$q$, current_setting('test.inactive_cat_id'))
+  ),
+  '0',
+  'anon cannot read inactive categories'
+);
+
+SELECT is(
+  pg_temp.query_text_as(
+    'anon',
+    NULL,
+    format($q$SELECT count(*)::text FROM public.categories WHERE id = %L::uuid$q$, current_setting('test.active_cat_id'))
+  ),
+  '1',
+  'anon can read active categories'
+);
+
+SELECT throws_ok(
+  $t$SELECT pg_temp.exec_count_as('anon', NULL, $q$INSERT INTO public.categories (name) VALUES ('Anon Cat')$q$)$t$,
+  '42501',
+  NULL,
+  'anon cannot insert into public.categories'
 );
 
 SELECT throws_ok(
@@ -519,6 +617,159 @@ SELECT throws_ok(
   '42501',
   NULL,
   'Member A cannot re-upload photo after admin removed it'
+);
+
+-- Verify ADMIN direct inserts into member_social_links still enforce HTTPS/domain constraints
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.exec_count_as(
+      'authenticated',
+      current_setting('test.admin_uid'),
+      format(
+        $q$INSERT INTO public.member_social_links (member_id, platform, url)
+           VALUES (%L::uuid, 'Instagram', 'https://evil.example.com/phish')$q$,
+        current_setting('test.member_a_id')
+      )
+    )
+  $t$,
+  '23514',
+  NULL,
+  'member_social_links rejects non-Instagram phishing HTTPS domain'
+);
+
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.exec_count_as(
+      'authenticated',
+      current_setting('test.admin_uid'),
+      format(
+        $q$INSERT INTO public.member_social_links (member_id, platform, url)
+           VALUES (%L::uuid, 'Facebook', 'http://facebook.com/insecure')$q$,
+        current_setting('test.member_a_id')
+      )
+    )
+  $t$,
+  '23514',
+  NULL,
+  'member_social_links rejects insecure http:// URL'
+);
+
+-- Category lifecycle, in-use deletion block & admin complete member editing
+SELECT is(
+  pg_temp.query_text_as(
+    'authenticated',
+    current_setting('test.admin_uid'),
+    $q$SELECT (public.admin_create_category('  pgTAP   Created  '))->>'name'$q$
+  ),
+  'pgTAP Created',
+  'Admin can create whitespace-normalized category via RPC'
+);
+
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.query_text_as(
+      'authenticated',
+      current_setting('test.admin_uid'),
+      $q$SELECT public.admin_create_category('PGTAP CREATED')::text$q$
+    )
+  $t$,
+  '23505',
+  NULL,
+  'Admin category creation blocks case-insensitive duplicate names'
+);
+
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.query_text_as(
+      'authenticated',
+      current_setting('test.admin_uid'),
+      format(
+        $q$SELECT public.register_member('Blocked Inactive', DATE '1997-01-01', NULL, '{}', '{}', '{}', ARRAY[%L::uuid])::text$q$,
+        current_setting('test.inactive_cat_id')
+      )
+    )
+  $t$,
+  '22023',
+  NULL,
+  'register_member rejects inactive category selection'
+);
+
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.query_text_as(
+      'authenticated',
+      current_setting('test.admin_uid'),
+      format($q$SELECT public.admin_delete_category(%L::uuid)::text$q$, current_setting('test.active_cat_id'))
+    )
+  $t$,
+  'P0001',
+  NULL,
+  'admin_delete_category blocks deleting category assigned to members'
+);
+
+-- Deactivate active category -> existing assignment stays intact and may stay during admin edit
+SELECT is(
+  pg_temp.query_text_as(
+    'authenticated',
+    current_setting('test.admin_uid'),
+    format($q$SELECT (public.admin_update_category(%L::uuid, NULL, false))->>'isActive'$q$, current_setting('test.active_cat_id'))
+  ),
+  'false',
+  'Admin can deactivate an assigned category'
+);
+
+SELECT throws_ok(
+  $t$
+    SELECT pg_temp.query_text_as(
+      'authenticated',
+      current_setting('test.admin_uid'),
+      format(
+        $q$SELECT public.admin_update_member_profile(%L::uuid, 'pgTAP A Edited', DATE '1996-05-11', ARRAY[%L::uuid], '{}', '{}', NULL)::text$q$,
+        current_setting('test.member_a_id'),
+        current_setting('test.inactive_cat_id')
+      )
+    )
+  $t$,
+  '22023',
+  NULL,
+  'admin_update_member_profile blocks newly adding an unassigned inactive category'
+);
+
+SELECT is(
+  pg_temp.query_text_as(
+    'authenticated',
+    current_setting('test.admin_uid'),
+    format(
+      $q$SELECT public.admin_update_member_profile(%L::uuid, 'pgTAP A Edited', DATE '1996-05-11', ARRAY[%L::uuid], ARRAY['https://instagram.com/pgtap.edited'], '{}', NULL)::text$q$,
+      current_setting('test.member_a_id'),
+      current_setting('test.active_cat_id')
+    )
+  ),
+  current_setting('test.member_a_id'),
+  'admin_update_member_profile preserves already-assigned deactivated category'
+);
+
+SELECT is(
+  pg_temp.query_text_as(
+    'authenticated',
+    current_setting('test.admin_uid'),
+    format(
+      $q$SELECT public.admin_update_member_profile(%L::uuid, 'pgTAP A Unassigned', DATE '1996-05-11', ARRAY[]::uuid[], '{}', '{}', NULL)::text$q$,
+      current_setting('test.member_a_id')
+    )
+  ),
+  current_setting('test.member_a_id'),
+  'admin_update_member_profile can unassign categories from member'
+);
+
+SELECT is(
+  pg_temp.query_text_as(
+    'authenticated',
+    current_setting('test.admin_uid'),
+    format($q$SELECT public.admin_delete_category(%L::uuid)::text$q$, current_setting('test.active_cat_id'))
+  ),
+  'true',
+  'admin_delete_category succeeds once member assignments are removed'
 );
 
 SELECT * FROM finish();
