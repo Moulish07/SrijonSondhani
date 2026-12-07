@@ -160,7 +160,13 @@ export function LoginPage() {
           </div>
         )}
 
-        <TurnstileWidget onToken={setCaptchaToken} resetSignal={captchaReset} />
+        <TurnstileWidget
+          onToken={setCaptchaToken}
+          onError={(msg) => {
+            if (msg) setError(msg);
+          }}
+          resetSignal={captchaReset}
+        />
 
         <button
           type="submit"
@@ -193,6 +199,7 @@ export function LoginPage() {
               setResetMode((prev) => !prev);
               setError('');
               setResetNotice('');
+              setCaptchaReset((n) => n + 1);
             }}
           >
             {resetMode ? 'Back to sign in' : 'Forgot password?'}

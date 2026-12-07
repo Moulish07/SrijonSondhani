@@ -59,7 +59,9 @@ function stripSensitiveUrlTokens() {
   }
   if (
     url.hash &&
-    /(access_token|refresh_token|type=recovery|error=)/i.test(url.hash)
+    /(access_token|refresh_token|type=recovery|error=|error_description=)/i.test(
+      url.hash
+    )
   ) {
     url.hash = '';
     changed = true;
@@ -69,10 +71,69 @@ function stripSensitiveUrlTokens() {
   }
 }
 
+function readAuthCallbackHints() {
+  if (typeof window === 'undefined') {
+    return { errorMessage: '', isRecovery: false, tokenHash: '', otpType: '' };
+  }
+  const url = new URL(window.location.href);
+  const hashParams = new URLSearchParams(
+    url.hash.startsWith('#') ? url.hash.slice(1) : url.hash
+  );
+  const errorDesc =
+    url.searchParams.get('error_description') ||
+    hashParams.get('error_description') ||
+    url.searchParams.get('error') ||
+    hashParams.get('error') ||
+    '';
+  const otpType =
+    url.searchParams.get('type') || hashParams.get('type') || '';
+  const tokenHash = url.searchParams.get('token_hash') || '';
+
+  return {
+    errorMessage: errorDesc ? decodeURIComponent(errorDesc.replace(/\+/g, ' ')) : '',
+    isRecovery: otpType === 'recovery',
+    tokenHash,
+    otpType,
+  };
+}
+
 export function createSupabaseAdapter() {
+  let recoveryEventObserved = false;
+  let lastAuthUrlError = '';
+
+  if (supabase) {
+    supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        recoveryEventObserved = true;
+      }
+    });
+  }
+
   async function buildSessionState() {
     if (!supabase) {
       return { user: null, hasRegisteredProfile: false, memberId: null };
+    }
+
+    const hints = readAuthCallbackHints();
+    if (hints.isRecovery) {
+      recoveryEventObserved = true;
+    }
+    if (hints.errorMessage) {
+      lastAuthUrlError = hints.errorMessage;
+    }
+
+    // Wait for GoTrue URL PKCE/hash initialization or token_hash recovery before reading user
+    if (hints.tokenHash && hints.otpType) {
+      const { error: otpErr } = await supabase.auth.verifyOtp({
+        token_hash: hints.tokenHash,
+        type: hints.otpType,
+      });
+      if (otpErr) {
+        lastAuthUrlError =
+          otpErr.message || 'Recovery link is invalid or has expired.';
+      }
+    } else {
+      await supabase.auth.getSession();
     }
 
     const {
@@ -81,7 +142,13 @@ export function createSupabaseAdapter() {
     } = await supabase.auth.getUser();
 
     if (userErr || !user) {
-      return { user: null, hasRegisteredProfile: false, memberId: null };
+      return {
+        user: null,
+        hasRegisteredProfile: false,
+        memberId: null,
+        passwordRecovery: recoveryEventObserved,
+        authUrlError: lastAuthUrlError,
+      };
     }
 
     const [{ data: roleRow }, { data: memberRow }] = await Promise.all([
@@ -105,6 +172,8 @@ export function createSupabaseAdapter() {
       },
       hasRegisteredProfile: Boolean(memberRow),
       memberId: memberRow?.id ?? null,
+      passwordRecovery: recoveryEventObserved,
+      authUrlError: lastAuthUrlError,
     };
   }
 
@@ -288,6 +357,12 @@ export function createSupabaseAdapter() {
       });
       if (error) {
         const rawMsg = String(error.message || '');
+        if (/captcha/i.test(rawMsg)) {
+          throw createSafeError(
+            'Security verification (CAPTCHA) failed. Please complete the check and try again.',
+            400
+          );
+        }
         if (/confirm/i.test(rawMsg)) {
           throw createSafeError(
             'Please confirm your email address before signing in.',
@@ -312,10 +387,13 @@ export function createSupabaseAdapter() {
         }
         throw createSafeError('Invalid email or password.', 401);
       }
+      recoveryEventObserved = false;
       return buildSessionState();
     },
 
     async signOut() {
+      recoveryEventObserved = false;
+      lastAuthUrlError = '';
       const { error } = await supabase.auth.signOut();
       if (error) {
         throw createSafeError('Unable to sign out cleanly.', 500);
@@ -332,11 +410,36 @@ export function createSupabaseAdapter() {
         typeof window !== 'undefined'
           ? `${window.location.origin}/reset-password`
           : undefined;
-      await supabase.auth.resetPasswordForEmail(normalized, {
+      const { error } = await supabase.auth.resetPasswordForEmail(normalized, {
         redirectTo,
         ...(captchaToken ? { captchaToken } : {}),
       });
-      // Always return success message to prevent email enumeration
+      if (error) {
+        const rawMsg = String(error.message || '');
+        if (/captcha/i.test(rawMsg)) {
+          throw createSafeError(
+            'Security verification (CAPTCHA) failed. Please complete the check and try again.',
+            400
+          );
+        }
+        if (error.status === 429 || /rate|limit|too many|seconds/i.test(rawMsg)) {
+          throw createSafeError(
+            'Too many reset emails requested. Please wait a moment before trying again.',
+            429
+          );
+        }
+        if (
+          error.name === 'AuthRetryableFetchError' ||
+          error.status === 0 ||
+          /fetch|network|timeout/i.test(rawMsg)
+        ) {
+          throw createSafeError(
+            'Unable to reach authentication service. Please check your connection.',
+            503
+          );
+        }
+      }
+      // Return generic confirmation for anti-enumeration when transport succeeded
       return { ok: true };
     },
 
@@ -350,6 +453,8 @@ export function createSupabaseAdapter() {
           400
         );
       }
+      recoveryEventObserved = false;
+      lastAuthUrlError = '';
       return buildSessionState();
     },
 
@@ -380,10 +485,15 @@ export function createSupabaseAdapter() {
               Object.keys(signUpOptions).length > 0 ? signUpOptions : undefined,
           });
         if (signUpErr) {
-          const isDup = /already|exists|registered/i.test(
-            signUpErr.message || ''
-          );
-          const isRate = /rate|limit|too many/i.test(signUpErr.message || '');
+          const rawMsg = signUpErr.message || '';
+          if (/captcha/i.test(rawMsg)) {
+            throw createSafeError(
+              'Security verification (CAPTCHA) failed. Please complete the check and try again.',
+              400
+            );
+          }
+          const isDup = /already|exists|registered/i.test(rawMsg);
+          const isRate = /rate|limit|too many/i.test(rawMsg);
           throw createSafeError(
             isDup
               ? 'An account with this email already exists. Please sign in instead.'

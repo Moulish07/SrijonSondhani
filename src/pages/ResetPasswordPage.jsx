@@ -6,7 +6,13 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { portalService } from '../services/portalService.js';
 
 export function ResetPasswordPage() {
-  const { user, loading, clearPasswordRecovery, refreshSession } = useAuth();
+  const {
+    user,
+    loading,
+    authCallbackError,
+    clearPasswordRecovery,
+    refreshSession,
+  } = useAuth();
   const navigate = useNavigate();
 
   const [newPassword, setNewPassword] = useState('');
@@ -66,8 +72,8 @@ export function ResetPasswordPage() {
           <div className="alert alert-error" role="alert">
             <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
-              Your password reset session is missing or expired. Request a new
-              link from the Sign In page.
+              {authCallbackError ||
+                'Your password reset session is missing or expired. Request a new link from the Sign In page (and open it in the same browser).'}
             </span>
           </div>
           <Link to="/login" className="btn btn-primary">

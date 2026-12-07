@@ -513,6 +513,9 @@ export function RegisterPage() {
           {!user && (
             <TurnstileWidget
               onToken={setCaptchaToken}
+              onError={(msg) => {
+                if (msg) setSubmitError(msg);
+              }}
               resetSignal={captchaReset}
             />
           )}

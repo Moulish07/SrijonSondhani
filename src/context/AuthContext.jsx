@@ -10,11 +10,18 @@ export function AuthProvider({ children }) {
     memberId: null,
   });
   const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(false);
+  const [authCallbackError, setAuthCallbackError] = useState('');
   const [loading, setLoading] = useState(true);
 
   const refreshSession = useCallback(async () => {
     try {
       const data = await portalService.getSession();
+      if (data?.passwordRecovery) {
+        setPasswordRecoveryPending(true);
+      }
+      if (data?.authUrlError) {
+        setAuthCallbackError(data.authUrlError);
+      }
       setSession({
         user: data.user ?? null,
         hasRegisteredProfile: Boolean(data.hasRegisteredProfile),
@@ -34,8 +41,11 @@ export function AuthProvider({ children }) {
 
     if (typeof portalService.subscribeAuthChanges === 'function') {
       return portalService.subscribeAuthChanges((nextSession, event) => {
-        if (event === 'PASSWORD_RECOVERY') {
+        if (event === 'PASSWORD_RECOVERY' || nextSession?.passwordRecovery) {
           setPasswordRecoveryPending(true);
+        }
+        if (nextSession?.authUrlError) {
+          setAuthCallbackError(nextSession.authUrlError);
         }
         setSession({
           user: nextSession?.user ?? null,
@@ -51,6 +61,7 @@ export function AuthProvider({ children }) {
   const signIn = useCallback(async (email, password, captchaToken) => {
     const data = await portalService.signIn(email, password, captchaToken);
     setPasswordRecoveryPending(false);
+    setAuthCallbackError('');
     setSession({
       user: data.user ?? null,
       hasRegisteredProfile: Boolean(data.hasRegisteredProfile),
@@ -64,12 +75,14 @@ export function AuthProvider({ children }) {
       await portalService.signOut();
     } finally {
       setPasswordRecoveryPending(false);
+      setAuthCallbackError('');
       setSession({ user: null, hasRegisteredProfile: false, memberId: null });
     }
   }, []);
 
   const clearPasswordRecovery = useCallback(() => {
     setPasswordRecoveryPending(false);
+    setAuthCallbackError('');
   }, []);
 
   return (
@@ -80,6 +93,7 @@ export function AuthProvider({ children }) {
         memberId: session.memberId,
         isAdmin: session.user?.role === 'ADMIN',
         passwordRecoveryPending,
+        authCallbackError,
         clearPasswordRecovery,
         loading,
         refreshSession,
